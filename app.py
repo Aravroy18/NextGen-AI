@@ -20,8 +20,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # ============================================================
-# NEXTGEN AI V10
-# Existing visual theme + practical new features
+# NEXTGEN AI V12
+# Existing visual theme preserved; reliability and Study Zone improvements
 # ============================================================
 
 st.set_page_config(
@@ -725,7 +725,19 @@ def gemini_request(messages):
         timeout=60
     )
     response.raise_for_status()
-    return response.json()["candidates"][0]["content"]["parts"][0]["text"]
+    data = response.json()
+    candidates = data.get("candidates") or []
+    if not candidates:
+        feedback = data.get("promptFeedback", {})
+        reason = feedback.get("blockReason") or "No candidate returned"
+        raise RuntimeError(f"Gemini returned no answer: {reason}")
+    parts = candidates[0].get("content", {}).get("parts", [])
+    answer = "\n".join(
+        part.get("text", "") for part in parts if isinstance(part, dict)
+    ).strip()
+    if not answer:
+        raise RuntimeError("Gemini returned an empty text response.")
+    return answer
 
 
 def openai_request(messages):
@@ -1001,6 +1013,115 @@ def format_search_context(results):
 
     return "\n\n".join(lines)
 
+
+# ---------------- STUDY ZONE: GEMINI GOOGLE SEARCH ----------------
+
+def gemini_google_search(messages):
+    """Generate a study answer grounded in Google's live Search results."""
+    if not GEMINI_KEY:
+        raise RuntimeError("GEMINI_API_KEY is missing. Add it to Streamlit Secrets.")
+
+    contents = []
+    for msg in messages:
+        role = "model" if msg.get("role") == "assistant" else "user"
+        content = str(msg.get("content", "")).strip()
+        if content:
+            contents.append({"role": role, "parts": [{"text": content}]})
+
+    if not contents:
+        raise ValueError("Study question is empty.")
+
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        + GEMINI_MODEL + ":generateContent"
+    )
+    payload = {
+        "system_instruction": {
+            "parts": [{"text": SYSTEM_PROMPT + "\n\n"
+                       "You are also the NEXTGEN AI Study Zone tutor. "
+                       "Teach accurately, explain unfamiliar terms, show steps for maths, "
+                       "and distinguish verified facts from uncertainty. Use the web "
+                       "sources supplied by Google Search grounding. Never invent citations."}]
+        },
+        "contents": contents,
+        "tools": [{"google_search": {}}],
+        "generationConfig": {
+            "temperature": 1.0,
+            "maxOutputTokens": 4096
+        }
+    }
+    response = requests.post(
+        url,
+        headers={"x-goog-api-key": GEMINI_KEY, "Content-Type": "application/json"},
+        json=payload,
+        timeout=90
+    )
+    response.raise_for_status()
+    data = response.json()
+    candidates = data.get("candidates") or []
+    if not candidates:
+        block = data.get("promptFeedback", {}).get("blockReason", "No candidate returned")
+        raise RuntimeError(f"Gemini Google Search returned no answer: {block}")
+
+    candidate = candidates[0]
+    parts = candidate.get("content", {}).get("parts", [])
+    answer = "\n".join(
+        part.get("text", "") for part in parts if isinstance(part, dict)
+    ).strip()
+    if not answer:
+        raise RuntimeError("Gemini Google Search returned an empty answer.")
+
+    metadata = candidate.get("groundingMetadata", {}) or {}
+    sources = []
+    seen_urls = set()
+    for chunk in metadata.get("groundingChunks", []) or []:
+        web_item = chunk.get("web", {}) if isinstance(chunk, dict) else {}
+        source_url = web_item.get("uri", "")
+        title = web_item.get("title", "Web source")
+        if source_url.startswith("https://") and source_url not in seen_urls:
+            seen_urls.add(source_url)
+            sources.append({"title": title, "url": source_url})
+
+    search_queries = metadata.get("webSearchQueries", []) or []
+    return answer, sources, search_queries
+
+
+def study_zone_answer(question, learning_level, answer_style):
+    """Gemini Google Search is primary; the unchanged legacy search is fallback."""
+    prompt = (
+        f"Student question: {question}\n"
+        f"Learning level: {learning_level}\n"
+        f"Preferred answer style: {answer_style}\n\n"
+        "Answer the actual question fully. For school topics, teach step by step, "
+        "define key terms, use a suitable example, and finish with a short recap. "
+        "For calculations, show the working and verify the result. If the question "
+        "needs current information, use Google Search grounding and cite sources."
+    )
+    try:
+        answer, sources, queries = gemini_google_search([
+            {"role": "user", "content": prompt}
+        ])
+        return answer, sources, queries, "Gemini Google Search"
+    except Exception as gemini_error:
+        fallback_errors = ["Gemini Google Search: " + str(gemini_error)[:240]]
+        try:
+            results = smart_web_search(question, max_results=5)
+            fallback_prompt = (
+                SYSTEM_PROMPT + "\n\nYou are the NEXTGEN AI Study Zone tutor. "
+                f"Learning level: {learning_level}. Answer style: {answer_style}. "
+                "Use the supplied web evidence carefully. Explain clearly and do not "
+                "invent sources or facts.\n\nQUESTION:\n" + question +
+                "\n\n" + format_search_context(results)
+            )
+            answer, provider = ask_ai([
+                {"role": "user", "content": fallback_prompt}
+            ])
+            sources = [{"title": item["title"], "url": item["url"]} for item in results]
+            return answer, sources, [], f"Legacy search backup + {provider}"
+        except Exception as fallback_error:
+            fallback_errors.append("Tavily/Cloudflare backup: " + str(fallback_error)[:240])
+            raise RuntimeError("Study Zone search failed:\n" + "\n".join(fallback_errors))
+
 # ---------------- PUBLIC MARKET CHART DATA ----------------
 
 def fetch_public_market_history(symbol, period="1mo", interval="1d"):
@@ -1250,7 +1371,9 @@ defaults = {
     "quick_prompt": None,
     "workspace_theme": "Midnight Dark",
     "chat_response_mode": "Balanced",
-    "chat_output_format": "Automatic"
+    "chat_output_format": "Automatic",
+    "study_zone_result": None,
+    "study_zone_error": None
 }
 
 for key, value in defaults.items():
@@ -1431,6 +1554,7 @@ with st.sidebar:
     navigation = [
         ("⌂", "Dashboard"),
         ("✦", "AI Chat"),
+        ("▱", "Study Zone"),
         ("▧", "AI Image Studio"),
         ("⌕", "Tool Center"),
         ("▥", "Stock Market & Trading Hub"),
@@ -1677,6 +1801,77 @@ if page == "Dashboard":
 # AI CHAT - ORIGINAL DESIGN PRESERVED
 # =====================================================
 
+elif page == "Study Zone":
+
+    hero(
+        "Study Zone",
+        "Learn, revise and practise with Gemini Google Search as the primary grounded research engine.",
+        label="LEARN • UNDERSTAND • MASTER"
+    )
+    st.caption("Study Zone has its own search route. Gemini Google Search is primary; the existing Tavily → Cloudflare search is used only as backup. Smart Web Search in AI Chat remains unchanged.")
+
+    with st.form("study_zone_form", clear_on_submit=False):
+        study_question = st.text_area(
+            "What do you want to learn?",
+            placeholder="Example: Explain the working of an electric circuit with a simple diagram description...",
+            height=130,
+            key="study_zone_question"
+        )
+        level_col, style_col = st.columns(2)
+        with level_col:
+            study_level = st.selectbox(
+                "Learning level",
+                ["School level", "Beginner", "Intermediate", "Advanced", "Exam preparation"],
+                key="study_zone_level"
+            )
+        with style_col:
+            study_style = st.selectbox(
+                "Answer style",
+                ["Detailed step-by-step explanation", "Short notes", "Exam-ready answer", "Examples and practice questions", "MCQ quiz with explanations"],
+                key="study_zone_style"
+            )
+        study_submit = st.form_submit_button("✦ Learn with Study Zone", use_container_width=True)
+
+    if study_submit:
+        if not study_question.strip():
+            st.warning("First enter a topic or question.")
+        else:
+            with st.spinner("Study Zone is researching and preparing your lesson..."):
+                try:
+                    answer, sources, search_queries, study_provider = study_zone_answer(
+                        study_question.strip(), study_level, study_style
+                    )
+                    st.session_state.study_zone_result = {
+                        "question": study_question.strip(),
+                        "answer": answer,
+                        "sources": sources,
+                        "queries": search_queries,
+                        "provider": study_provider
+                    }
+                except Exception as exc:
+                    st.session_state.study_zone_error = str(exc)
+
+    if st.session_state.get("study_zone_error"):
+        st.error(st.session_state.pop("study_zone_error"))
+
+    study_result = st.session_state.get("study_zone_result")
+    if study_result:
+        st.markdown("---")
+        st.markdown("### " + study_result["question"][:180])
+        st.caption("Research route: " + study_result["provider"])
+        st.markdown(study_result["answer"])
+        render_answer_controls(study_result["answer"], "study_zone_answer")
+        if study_result.get("queries"):
+            with st.expander("Google Search queries used"):
+                for query in study_result["queries"]:
+                    st.write("• " + str(query))
+        if study_result.get("sources"):
+            st.markdown("**Sources**")
+            for source in study_result["sources"]:
+                st.markdown(f"- [{source['title']}]({source['url']})")
+        else:
+            st.caption("No source links were returned with this answer. Check important facts independently.")
+
 elif page == "AI Chat":
 
     st.markdown("## ✦ AI Chat")
@@ -1875,7 +2070,17 @@ elif page == "AI Chat":
                     st.session_state.last_provider = provider
 
                 except Exception as e:
-                    st.error(str(e))
+                    error_answer = (
+                        "I could not complete this response because the configured AI providers failed.\n\n"
+                        "Technical detail: " + str(e)[:900]
+                    )
+                    st.session_state.messages.append(("assistant", error_answer))
+                    save_message(
+                        st.session_state.chat_id,
+                        USER_ID,
+                        "assistant",
+                        error_answer
+                    )
 
             st.rerun()
 

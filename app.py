@@ -1122,6 +1122,87 @@ def study_zone_answer(question, learning_level, answer_style):
             fallback_errors.append("Tavily/Cloudflare backup: " + str(fallback_error)[:240])
             raise RuntimeError("Study Zone search failed:\n" + "\n".join(fallback_errors))
 
+
+# ---------------- AI BRAIN: INTERACTIVE QUIZ GENERATOR ----------------
+def _generate_ai_quiz_batch(subject, class_level, topic, difficulty, count):
+    """Generate validated MCQs with answer keys and explanations using configured AI providers."""
+    prompt = f"""
+Create exactly {count} original multiple-choice questions for a student.
+Subject: {subject}
+Class/level: {class_level}
+Topic or syllabus scope: {topic or 'Core age-appropriate topics in this subject'}
+Difficulty: {difficulty}
+
+Return ONLY valid JSON. No markdown fences or text outside JSON.
+Use this exact structure:
+{{
+  "questions": [
+    {{
+      "question": "Question text",
+      "options": ["A. option", "B. option", "C. option", "D. option"],
+      "answer": "A. option",
+      "explanation": "Clear step-by-step explanation suitable for the selected class."
+    }}
+  ]
+}}
+
+Rules:
+- Exactly {count} questions, each with exactly four distinct options.
+- The answer must exactly match one of the four option strings.
+- There must be exactly one unambiguously correct answer.
+- Stay within the stated topic and class level; do not invent off-syllabus advanced content.
+- Make distractors plausible but fair. Avoid repeated questions.
+- For calculations, verify the correct answer and show the working in explanation.
+- Keep explanations clear, accurate, and student-friendly.
+"""
+    raw, provider = ask_ai([{"role": "user", "content": prompt}])
+    match = re.search(r"\{[\s\S]*\}", raw)
+    if not match:
+        raise ValueError("AI did not return valid quiz JSON. Please generate again.")
+    data = json.loads(match.group(0))
+    questions = data.get("questions") if isinstance(data, dict) else None
+    if not isinstance(questions, list) or len(questions) != count:
+        raise ValueError("AI returned an incomplete quiz. Please generate it again.")
+
+    cleaned = []
+    for number, item in enumerate(questions, 1):
+        if not isinstance(item, dict):
+            raise ValueError(f"Question {number} has an invalid format.")
+        question = str(item.get("question", "")).strip()
+        options = item.get("options")
+        answer = str(item.get("answer", "")).strip()
+        explanation = str(item.get("explanation", "")).strip()
+        if (not question or not isinstance(options, list) or len(options) != 4
+                or any(not str(option).strip() for option in options)):
+            raise ValueError(f"Question {number} is missing its question or four options.")
+        options = [str(option).strip() for option in options]
+        if len(set(options)) != 4 or answer not in options:
+            raise ValueError(f"Question {number} has duplicate options or an invalid answer key.")
+        cleaned.append({
+            "question": question,
+            "options": options,
+            "answer": answer,
+            "explanation": explanation or "Review the concept and compare each option carefully."
+        })
+    return cleaned, provider
+
+
+def generate_ai_quiz(subject, class_level, topic, difficulty, count):
+    """Generate long quizzes in small batches to reduce response truncation."""
+    all_questions = []
+    providers = []
+    remaining = int(count)
+    while remaining > 0:
+        batch_size = min(10, remaining)
+        batch, provider = _generate_ai_quiz_batch(
+            subject, class_level, topic, difficulty, batch_size
+        )
+        all_questions.extend(batch)
+        if provider not in providers:
+            providers.append(provider)
+        remaining -= batch_size
+    return all_questions, " + ".join(providers)
+
 # ---------------- PUBLIC MARKET CHART DATA ----------------
 
 def fetch_public_market_history(symbol, period="1mo", interval="1d"):
@@ -1373,7 +1454,14 @@ defaults = {
     "chat_response_mode": "Balanced",
     "chat_output_format": "Automatic",
     "study_zone_result": None,
-    "study_zone_error": None
+    "study_zone_error": None,
+    "study_quiz_questions": [],
+    "study_quiz_index": 0,
+    "study_quiz_selected": {},
+    "study_quiz_checked": {},
+    "study_quiz_score": 0,
+    "study_quiz_provider": "",
+    "study_quiz_config": {}
 }
 
 for key, value in defaults.items():
@@ -1620,7 +1708,7 @@ with st.sidebar:
             st.rerun()
 
     st.markdown(
-        '<div class="small-muted">NEXTGEN AI V10<br>'
+        '<div class="small-muted">NEXTGEN AI V12<br>'
         'Created by Arav</div>',
         unsafe_allow_html=True
     )
@@ -1805,72 +1893,207 @@ elif page == "Study Zone":
 
     hero(
         "Study Zone",
-        "Learn, revise and practise with Gemini Google Search as the primary grounded research engine.",
+        "Learn, revise and practise with your AI tutor and interactive quizzes.",
         label="LEARN • UNDERSTAND • MASTER"
     )
-    st.caption("Study Zone has its own search route. Gemini Google Search is primary; the existing Tavily → Cloudflare search is used only as backup. Smart Web Search in AI Chat remains unchanged.")
 
-    with st.form("study_zone_form", clear_on_submit=False):
-        study_question = st.text_area(
-            "What do you want to learn?",
-            placeholder="Example: Explain the working of an electric circuit with a simple diagram description...",
-            height=130,
-            key="study_zone_question"
-        )
-        level_col, style_col = st.columns(2)
-        with level_col:
-            study_level = st.selectbox(
-                "Learning level",
-                ["School level", "Beginner", "Intermediate", "Advanced", "Exam preparation"],
-                key="study_zone_level"
-            )
-        with style_col:
-            study_style = st.selectbox(
-                "Answer style",
-                ["Detailed step-by-step explanation", "Short notes", "Exam-ready answer", "Examples and practice questions", "MCQ quiz with explanations"],
-                key="study_zone_style"
-            )
-        study_submit = st.form_submit_button("✦ Learn with Study Zone", use_container_width=True)
+    learn_tab, quiz_tab = st.tabs(["📘 Learn with AI", "🧠 AI Brain Quiz"])
 
-    if study_submit:
-        if not study_question.strip():
-            st.warning("First enter a topic or question.")
-        else:
-            with st.spinner("Study Zone is researching and preparing your lesson..."):
+    with learn_tab:
+        st.caption("For research-based lessons, Gemini Google Search is primary; the existing Tavily → Cloudflare search is the backup. AI Chat search settings remain unchanged.")
+        with st.form("study_zone_form", clear_on_submit=False):
+            study_question = st.text_area(
+                "What do you want to learn?",
+                placeholder="Example: Explain the working of an electric circuit with a simple diagram description...",
+                height=130,
+                key="study_zone_question"
+            )
+            level_col, style_col = st.columns(2)
+            with level_col:
+                study_level = st.selectbox(
+                    "Learning level",
+                    ["School level", "Beginner", "Intermediate", "Advanced", "Exam preparation"],
+                    key="study_zone_level"
+                )
+            with style_col:
+                study_style = st.selectbox(
+                    "Answer style",
+                    ["Detailed step-by-step explanation", "Short notes", "Exam-ready answer", "Examples and practice questions"],
+                    key="study_zone_style"
+                )
+            study_submit = st.form_submit_button("✦ Learn with Study Zone", use_container_width=True)
+
+        if study_submit:
+            if not study_question.strip():
+                st.warning("First enter a topic or question.")
+            else:
+                with st.spinner("Study Zone is researching and preparing your lesson..."):
+                    try:
+                        answer, sources, search_queries, study_provider = study_zone_answer(
+                            study_question.strip(), study_level, study_style
+                        )
+                        st.session_state.study_zone_result = {
+                            "question": study_question.strip(),
+                            "answer": answer,
+                            "sources": sources,
+                            "queries": search_queries,
+                            "provider": study_provider
+                        }
+                        st.session_state.study_zone_error = None
+                    except Exception as exc:
+                        st.session_state.study_zone_error = str(exc)
+
+        if st.session_state.get("study_zone_error"):
+            st.error(st.session_state.pop("study_zone_error"))
+
+        study_result = st.session_state.get("study_zone_result")
+        if study_result:
+            st.markdown("---")
+            st.markdown("### " + study_result["question"][:180])
+            st.caption("Research route: " + study_result["provider"])
+            st.markdown(study_result["answer"])
+            render_answer_controls(study_result["answer"], "study_zone_answer")
+            if study_result.get("queries"):
+                with st.expander("Google Search queries used"):
+                    for query in study_result["queries"]:
+                        st.write("• " + str(query))
+            if study_result.get("sources"):
+                st.markdown("**Sources**")
+                for source in study_result["sources"]:
+                    st.markdown(f"- [{source['title']}]({source['url']})")
+            else:
+                st.caption("No source links were returned with this answer. Check important facts independently.")
+
+    with quiz_tab:
+        st.markdown("### Build your personal AI quiz")
+        st.write("Choose a subject, class, difficulty and number of questions. The AI creates the MCQs, checks your selected option, explains the answer and tracks your score.")
+        with st.form("study_ai_quiz_setup", clear_on_submit=False):
+            qcol1, qcol2 = st.columns(2)
+            with qcol1:
+                quiz_subject = st.selectbox(
+                    "Subject", ["Mathematics", "Science", "English", "Social Science", "Logical Reasoning", "General Knowledge", "Computer Science"],
+                    key="study_quiz_subject"
+                )
+                quiz_class = st.selectbox(
+                    "Class / learning level", ["Class 6", "Class 7", "Class 8", "Class 9", "Class 10", "Beginner", "General"],
+                    index=1, key="study_quiz_class"
+                )
+            with qcol2:
+                quiz_difficulty = st.selectbox(
+                    "Difficulty", ["Easy", "Medium", "Hard", "Extreme"], index=1,
+                    key="study_quiz_difficulty"
+                )
+                quiz_count = st.selectbox(
+                    "Number of questions", [10, 25, 50, 100], index=0,
+                    key="study_quiz_count"
+                )
+            quiz_topic = st.text_input(
+                "Topic / chapter / syllabus (recommended)",
+                placeholder="Example: Integers, fractions, electricity, grammar...",
+                key="study_quiz_topic"
+            )
+            generate_quiz = st.form_submit_button("🧠 Generate AI Quiz", use_container_width=True)
+
+        if generate_quiz:
+            with st.spinner("AI Brain is preparing and verifying your questions..."):
                 try:
-                    answer, sources, search_queries, study_provider = study_zone_answer(
-                        study_question.strip(), study_level, study_style
+                    generated, provider = generate_ai_quiz(
+                        quiz_subject, quiz_class, quiz_topic.strip(), quiz_difficulty, int(quiz_count)
                     )
-                    st.session_state.study_zone_result = {
-                        "question": study_question.strip(),
-                        "answer": answer,
-                        "sources": sources,
-                        "queries": search_queries,
-                        "provider": study_provider
+                    st.session_state.study_quiz_questions = generated
+                    st.session_state.study_quiz_index = 0
+                    st.session_state.study_quiz_selected = {}
+                    st.session_state.study_quiz_checked = {}
+                    st.session_state.study_quiz_score = 0
+                    st.session_state.study_quiz_provider = provider
+                    st.session_state.study_quiz_config = {
+                        "subject": quiz_subject, "class": quiz_class,
+                        "topic": quiz_topic.strip(), "difficulty": quiz_difficulty
                     }
+                    st.success("Your quiz is ready!")
                 except Exception as exc:
-                    st.session_state.study_zone_error = str(exc)
+                    st.error("Could not generate the quiz: " + str(exc))
 
-    if st.session_state.get("study_zone_error"):
-        st.error(st.session_state.pop("study_zone_error"))
-
-    study_result = st.session_state.get("study_zone_result")
-    if study_result:
-        st.markdown("---")
-        st.markdown("### " + study_result["question"][:180])
-        st.caption("Research route: " + study_result["provider"])
-        st.markdown(study_result["answer"])
-        render_answer_controls(study_result["answer"], "study_zone_answer")
-        if study_result.get("queries"):
-            with st.expander("Google Search queries used"):
-                for query in study_result["queries"]:
-                    st.write("• " + str(query))
-        if study_result.get("sources"):
-            st.markdown("**Sources**")
-            for source in study_result["sources"]:
-                st.markdown(f"- [{source['title']}]({source['url']})")
-        else:
-            st.caption("No source links were returned with this answer. Check important facts independently.")
+        questions = st.session_state.get("study_quiz_questions", [])
+        if questions:
+            total = len(questions)
+            index = int(st.session_state.study_quiz_index)
+            score = int(st.session_state.study_quiz_score)
+            config = st.session_state.study_quiz_config
+            st.markdown("---")
+            st.caption(f"{config.get('subject', 'Quiz')} · {config.get('class', '')} · {config.get('difficulty', '')} · AI: {st.session_state.study_quiz_provider}")
+            if index < total:
+                question_data = questions[index]
+                st.progress((index + (1 if st.session_state.study_quiz_checked.get(index) else 0)) / total)
+                m1, m2, m3 = st.columns(3)
+                m1.metric("Question", f"{index + 1}/{total}")
+                m2.metric("Score", f"{score}/{total}")
+                m3.metric("Accuracy so far", f"{(score / max(1, len(st.session_state.study_quiz_checked)) * 100):.0f}%" if st.session_state.study_quiz_checked else "—")
+                st.markdown(f"#### Q{index + 1}. {question_data['question']}")
+                selected_now = st.session_state.study_quiz_selected.get(index)
+                checked_now = bool(st.session_state.study_quiz_checked.get(index, False))
+                choice = st.radio(
+                    "Select one answer:", question_data["options"],
+                    index=(question_data["options"].index(selected_now) if selected_now in question_data["options"] else None),
+                    key=f"study_quiz_choice_{index}",
+                    disabled=checked_now
+                )
+                if not checked_now:
+                    if st.button("✓ Check Answer", key=f"study_quiz_check_{index}", use_container_width=True, disabled=choice is None):
+                        st.session_state.study_quiz_selected[index] = choice
+                        is_correct = choice == question_data["answer"]
+                        st.session_state.study_quiz_checked[index] = is_correct
+                        if is_correct:
+                            st.session_state.study_quiz_score += 1
+                        st.rerun()
+                else:
+                    chosen = st.session_state.study_quiz_selected.get(index)
+                    is_correct = st.session_state.study_quiz_checked.get(index, False)
+                    if is_correct:
+                        st.success("🎉 Correct answer!")
+                    else:
+                        st.error("Not quite. Keep learning!")
+                        st.markdown(f"**Your answer:** {chosen}")
+                    st.info(f"**Correct answer:** {question_data['answer']}")
+                    st.markdown("**🧠 Explanation**")
+                    st.write(question_data["explanation"])
+                    if index + 1 < total:
+                        if st.button("Next Question →", key=f"study_quiz_next_{index}", use_container_width=True):
+                            st.session_state.study_quiz_index += 1
+                            st.rerun()
+                    else:
+                        if st.button("View Final Result 🏆", key="study_quiz_finish", use_container_width=True):
+                            st.session_state.study_quiz_index = total
+                            st.rerun()
+            else:
+                attempted = len(st.session_state.study_quiz_checked)
+                final_score = int(st.session_state.study_quiz_score)
+                accuracy = (final_score / total * 100) if total else 0
+                st.balloons()
+                st.markdown("## 🏆 Quiz completed!")
+                r1, r2, r3 = st.columns(3)
+                r1.metric("Final score", f"{final_score}/{total}")
+                r2.metric("Accuracy", f"{accuracy:.1f}%")
+                r3.metric("Incorrect", str(total - final_score))
+                if final_score == total:
+                    st.success("Perfect score! Excellent work.")
+                elif accuracy >= 70:
+                    st.success("Good work! Review the explanations to improve further.")
+                else:
+                    st.info("Use the explanations to revise, then try another quiz.")
+                with st.expander("Review all answers", expanded=True):
+                    for number, item in enumerate(questions, 1):
+                        correct = st.session_state.study_quiz_checked.get(number - 1, False)
+                        st.markdown(f"**{number}. {item['question']}**")
+                        st.write(("✅ Correct" if correct else "❌ Incorrect") + " · Correct answer: " + item["answer"])
+                        st.caption(item["explanation"])
+                if st.button("↻ Create another quiz", key="study_quiz_restart", use_container_width=True):
+                    st.session_state.study_quiz_questions = []
+                    st.session_state.study_quiz_index = 0
+                    st.session_state.study_quiz_selected = {}
+                    st.session_state.study_quiz_checked = {}
+                    st.session_state.study_quiz_score = 0
+                    st.rerun()
 
 elif page == "AI Chat":
 

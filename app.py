@@ -203,11 +203,15 @@ def initialize_database():
     CREATE TABLE IF NOT EXISTS learning_progress(
         id TEXT PRIMARY KEY,
         user_id TEXT,
-        course TEXT NOT NULL,
+        subject TEXT,
+        course TEXT,
         topic TEXT NOT NULL,
+        activity TEXT,
         status TEXT DEFAULT 'started',
         score INTEGER DEFAULT 0,
-        updated_at TEXT NOT NULL
+        total INTEGER,
+        created_at TEXT,
+        updated_at TEXT
     );
 
     CREATE TABLE IF NOT EXISTS trade_watchlists(
@@ -231,6 +235,7 @@ def initialize_database():
         user_id TEXT,
         symbol TEXT NOT NULL,
         note TEXT NOT NULL,
+        lesson TEXT,
         created_at TEXT NOT NULL
     );
 
@@ -255,6 +260,36 @@ def initialize_database():
 
     with get_db() as conn:
         conn.executescript(schema)
+
+        migrations = {
+            "learning_progress": {
+                "subject": "TEXT",
+                "activity": "TEXT",
+                "total": "INTEGER",
+                "created_at": "TEXT",
+                "updated_at": "TEXT",
+                "course": "TEXT",
+                "status": "TEXT DEFAULT 'started'",
+            },
+            "trade_journal": {
+                "lesson": "TEXT",
+            },
+        }
+
+        for table_name, columns in migrations.items():
+            existing_columns = {
+                row["name"]
+                for row in conn.execute(
+                    f"PRAGMA table_info({table_name})"
+                ).fetchall()
+            }
+
+            for column_name, column_type in columns.items():
+                if column_name not in existing_columns:
+                    conn.execute(
+                        f"ALTER TABLE {table_name} "
+                        f"ADD COLUMN {column_name} {column_type}"
+                    )
 
 
 # ---------------- PASSWORD SECURITY ----------------
@@ -2231,7 +2266,7 @@ def save_generated_image(image_bytes, prompt, width, height):
     if not image_bytes:
         raise ValueError("The image response was empty.")
 
-    file_id = make_id("img")
+    file_id = make_id()
     filename = f"{file_id}.png"
     output_path = CREATION_DIR / filename
 
@@ -2645,7 +2680,7 @@ def save_learning_progress(
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    make_id("learn"),
+                    make_id(),
                     current_user_id(),
                     subject,
                     topic,
@@ -3149,6 +3184,14 @@ def render_pdf_assistant():
             st.session_state["pdf_chat_history"] = []
             st.session_state.pop("pdf_latest_answer", None)
             st.rerun()
+
+    else:
+        st.info(
+            "Upload a PDF to begin. "
+            "Scanned PDFs may need OCR before their text can be read."
+        )
+
+
 # ============================================================
 # PART 6 — TRADEZONE & MARKET DASHBOARD
 # ============================================================
@@ -3356,7 +3399,7 @@ def add_to_watchlist(symbol):
                 VALUES (?, ?, ?, ?)
                 """,
                 (
-                    make_id("watch"),
+                    make_id(),
                     current_user_id(),
                     symbol,
                     now_iso()
@@ -3453,7 +3496,7 @@ def add_practice_holding(
                 VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    make_id("holding"),
+                    make_id(),
                     current_user_id(),
                     symbol,
                     quantity,
@@ -3513,7 +3556,7 @@ def save_trade_journal_entry(
                 VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    make_id("journal"),
+                    make_id(),
                     current_user_id(),
                     str(symbol).strip().upper(),
                     str(note).strip(),
@@ -9982,9 +10025,7 @@ def auth_register_user(
 
 def auth_login_user(email, password):
 
-    valid, email_result = auth_validate_email(
-        email
-    )
+    valid, email_result = auth_validate_email(email)
 
     if not valid:
         return False, email_result
@@ -9993,55 +10034,31 @@ def auth_login_user(email, password):
         return False, "Enter your password."
 
     try:
+        user = auth_get_user_by_email(email_result)
 
-        values = {
-            "email": email_result,
-            "username": email_result,
-            "password": password,
-        }
-
-        result = auth_call_existing(
-            authenticate_user,
-            values
-        )
-
-        success, user_id, details = (
-            auth_normalize_result(result)
-        )
-
-        if not success:
+        if not user:
             return False, "Incorrect email or password."
 
+        authenticated_user = authenticate_user(
+            user.get("username", ""),
+            password
+        )
+
+        if not authenticated_user:
+            return False, "Incorrect email or password."
+
+        user_id = authenticated_user.get("id") or user.get("id")
+
         if not user_id:
-
-            # Resolve the account ID from the database
-            # when the existing helper returns only True.
-            user = auth_get_user_by_email(
-                email_result
-            )
-
-            if user:
-                user_id = user.get("id")
-
-        if not user_id:
-            return (
-                False,
-                "Login succeeded, but the account ID "
-                "could not be retrieved."
-            )
+            return False, "Account ID could not be retrieved."
 
         auth_set_logged_in_user(user_id)
-
         auth_update_last_login(user_id)
 
         return True, "Login successful."
 
     except Exception:
-
-        logging.exception(
-            "Account login failed."
-        )
-
+        logging.exception("Account login failed.")
         return False, "Login could not be completed."
 
 
@@ -10124,14 +10141,25 @@ def auth_set_logged_in_user(user_id):
     if not user_id:
         raise ValueError("Invalid user ID.")
 
-    st.session_state["user_id"] = str(user_id)
+    user_id = str(user_id)
+    user_record = auth_get_user_by_id(user_id)
 
+    if not user_record:
+        raise ValueError("Account record could not be loaded.")
+
+    # PART 1's current_user_id() reads the "user" dictionary.
+    st.session_state["user"] = {
+        "id": user_id,
+        "username": user_record.get("username", ""),
+        "email": user_record.get("email", ""),
+    }
+    st.session_state["user_id"] = user_id
     st.session_state["authenticated"] = True
-
+    st.session_state["guest"] = False
     st.session_state["guest_mode"] = False
 
     st.session_state[AUTH_SESSION_KEY] = {
-        "user_id": str(user_id),
+        "user_id": user_id,
         "logged_in": True,
         "login_time": now_iso(),
     }
@@ -12691,10 +12719,31 @@ def render_chat_microphone():
         ):
             with st.spinner("आपकी आवाज़ समझी जा रही है..."):
                 try:
-                    result = transcribe_audio_groq(audio_input)
+                    audio_bytes = audio_input.getvalue()
+                    audio_suffix = Path(
+                        getattr(audio_input, "name", "recording.wav")
+                    ).suffix or ".wav"
+
+                    audio_path = UPLOAD_DIR / (
+                        f"chat_voice_{make_id()}{audio_suffix}"
+                    )
+                    audio_path.write_bytes(audio_bytes)
+
+                    try:
+                        result = transcribe_audio_groq(audio_path)
+                    finally:
+                        try:
+                            audio_path.unlink(missing_ok=True)
+                        except Exception:
+                            logging.warning(
+                                "Temporary voice file could not be removed."
+                            )
+
                     transcript = nextgen_extract_transcription(result)
 
-                    if transcript:
+                    if isinstance(result, dict) and not result.get("success", True):
+                        st.error(result.get("error", "Transcription failed."))
+                    elif transcript:
                         st.session_state[
                             "v16_chat_voice_transcript"
                         ] = transcript
@@ -13042,6 +13091,9 @@ def nextgen_user_is_ready():
         except Exception:
             pass
 
+    if st.session_state.get("guest") or st.session_state.get("guest_mode"):
+        return True
+
     if callable(globals().get("is_authenticated")):
         try:
             if is_authenticated():
@@ -13154,15 +13206,3 @@ if __name__ == "__main__":
 # ============================================================
 # END OF NEXTGEN AI V16 — PART 13/13
 # ============================================================
-
-
-   
-    else:
-        st.info(
-            "Upload a PDF to begin. "
-            "Scanned PDFs may need OCR before their text can be read."
-        )
-
-
-# -------------------- END PART 5 --------------------
-

@@ -23,7 +23,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # ============================================================
-# NEXTGEN AI V13
+# NEXTGEN AI V14
 # V12 workspace preserved with integrated Editing Studio
 # ============================================================
 
@@ -1274,6 +1274,123 @@ def cloudflare_image(prompt):
     return base64.b64decode(image_data)
 
 
+
+# ---------------- MULTIMODAL CHAT + PORTABLE VIDEO ENGINE ----------------
+def get_ffmpeg_binary():
+    """Use system FFmpeg when present, otherwise the portable imageio-ffmpeg binary."""
+    binary = get_ffmpeg_binary()
+    if binary:
+        return binary
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+def run_ffmpeg(command, timeout=1800):
+    result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise RuntimeError((result.stderr or result.stdout or "FFmpeg failed")[-3000:])
+    return result
+
+
+def is_image_generation_request(text):
+    q = (text or "").lower()
+    action = any(x in q for x in (
+        "generate", "create", "make", "draw", "design", "want", "need",
+        "बना", "बनाओ", "बनाकर", "तैयार", "बनाना", "बना दो", "चाहिए"
+    ))
+    subject = any(x in q for x in (
+        "image", "picture", "photo", "logo", "poster", "thumbnail",
+        "wallpaper", "artwork", "चित्र", "तस्वीर", "फोटो", "लोगो", "पोस्टर"
+    ))
+    return action and subject
+
+
+def create_art_direction(user_text, image_type="AI image"):
+    prompt = (
+        "Act as a senior creative director and image-prompt engineer. Convert the user's request into one "
+        "precise image-generation prompt. Independently decide composition, framing, camera viewpoint, "
+        "lighting, colour harmony, hierarchy, materials, background and fine details. For logos, make the "
+        "mark simple, memorable, scalable and legible. Preserve requested wording exactly. Return only the "
+        "final prompt, without explanation.\\n"
+        f"Image type: {image_type}\\nUser request: {user_text}"
+    )
+    result, _provider = ask_ai([{"role": "user", "content": prompt}])
+    return result.strip()
+
+
+def gemini_vision_request(user_text, image_files):
+    """Analyse user-uploaded images with Gemini vision."""
+    if not GEMINI_KEY:
+        raise RuntimeError("Image understanding needs GEMINI_API_KEY in Streamlit Secrets.")
+    parts = [{"text": user_text or "Please analyse the attached image."}]
+    for uploaded in image_files:
+        mime = getattr(uploaded, "type", None) or "image/jpeg"
+        if mime not in ("image/png", "image/jpeg", "image/webp"):
+            continue
+        parts.append({
+            "inline_data": {
+                "mime_type": mime,
+                "data": base64.b64encode(uploaded.getvalue()).decode("ascii")
+            }
+        })
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    response = requests.post(
+        url,
+        headers={"x-goog-api-key": GEMINI_KEY, "Content-Type": "application/json"},
+        json={
+            "system_instruction": {"parts": [{"text": SYSTEM_PROMPT + "\\nDescribe only what is visible; state uncertainty clearly."}]},
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {"temperature": 0.4, "maxOutputTokens": 4096}
+        },
+        timeout=90
+    )
+    response.raise_for_status()
+    data = response.json()
+    candidates = data.get("candidates") or []
+    if not candidates:
+        raise RuntimeError("Gemini did not return an image-analysis answer.")
+    answer = "\\n".join(
+        part.get("text", "") for part in candidates[0].get("content", {}).get("parts", [])
+        if isinstance(part, dict)
+    ).strip()
+    if not answer:
+        raise RuntimeError("Gemini returned an empty image-analysis answer.")
+    return answer
+
+
+def make_chat_avatar_files():
+    """Create local face-style avatars; user's own portrait is optional."""
+    ai_path, user_path = Path("nextgen_ai_avatar.png"), Path("nextgen_user_avatar.png")
+    try:
+        from PIL import Image, ImageDraw
+        if not ai_path.exists():
+            im = Image.new("RGBA", (256, 256), (30, 35, 75, 255))
+            d = ImageDraw.Draw(im)
+            d.ellipse((12, 12, 244, 244), fill=(83, 73, 160, 255), outline=(185, 177, 255, 255), width=7)
+            d.ellipse((68, 52, 188, 185), fill=(225, 229, 255, 255))
+            d.ellipse((91, 101, 107, 117), fill=(28, 35, 76, 255))
+            d.ellipse((149, 101, 165, 117), fill=(28, 35, 76, 255))
+            d.arc((101, 118, 155, 163), 15, 165, fill=(75, 66, 145, 255), width=7)
+            d.rounded_rectangle((99, 181, 157, 207), radius=10, fill=(155, 145, 255, 255))
+            im.save(ai_path)
+        if not user_path.exists():
+            im = Image.new("RGBA", (256, 256), (25, 38, 62, 255))
+            d = ImageDraw.Draw(im)
+            d.ellipse((12, 12, 244, 244), fill=(54, 83, 120, 255), outline=(143, 169, 211, 255), width=7)
+            d.ellipse((91, 55, 165, 129), fill=(225, 232, 244, 255))
+            d.ellipse((55, 139, 201, 225), fill=(225, 232, 244, 255))
+            im.save(user_path)
+        return str(ai_path), str(user_path)
+    except Exception:
+        return "🤖", "👤"
+
+
+AI_CHAT_AVATAR, USER_CHAT_AVATAR = make_chat_avatar_files()
+
+
 # ---------------- VOICE TRANSCRIPTION ----------------
 
 def transcribe_audio(audio_file):
@@ -1454,8 +1571,6 @@ defaults = {
     "app_builder_provider": "",
     "quick_prompt": None,
     "workspace_theme": "Midnight Dark",
-    "chat_response_mode": "Balanced",
-    "chat_output_format": "Automatic",
     "study_zone_result": None,
     "study_zone_error": None,
     "study_quiz_questions": [],
@@ -1648,6 +1763,7 @@ with st.sidebar:
         ("▱", "Study Zone"),
         ("▧", "AI Image Studio"),
         ("✂", "Editing Studio"),
+        ("✂", "Editing Studio"),
         ("⌕", "Tool Center"),
         ("▥", "Stock Market & Trading Hub"),
         ("▤", "PDF Assistant"),
@@ -1712,7 +1828,7 @@ with st.sidebar:
             st.rerun()
 
     st.markdown(
-        '<div class="small-muted">NEXTGEN AI V13<br>'
+        '<div class="small-muted">NEXTGEN AI V14<br>'
         'Created by Arav</div>',
         unsafe_allow_html=True
     )
@@ -2115,21 +2231,7 @@ elif page == "Study Zone":
 elif page == "AI Chat":
 
     st.markdown("## ✦ AI Chat")
-    st.caption("Ask anything. Your assistant is ready.")
-
-    mode_col, format_col = st.columns(2)
-    with mode_col:
-        response_mode = st.selectbox(
-            "Response mode",
-            ["Balanced", "Deep analysis", "Step-by-step tutor", "Concise answer", "Creative mode"],
-            key="chat_response_mode"
-        )
-    with format_col:
-        output_format = st.selectbox(
-            "Answer format",
-            ["Automatic", "Structured bullets", "Table", "Checklist", "Examples first"],
-            key="chat_output_format"
-        )
+    st.caption("Ask anything, upload a photo or ask NEXTGEN AI to create an image.")
 
     followup_actions = [
         ("Explain more", "Explain your previous answer in more detail with simple examples."),
@@ -2140,12 +2242,33 @@ elif page == "AI Chat":
     ]
 
     for message_index, (role, content) in enumerate(st.session_state.messages):
-        with st.chat_message(role):
-            st.markdown(content)
-            if role == "assistant":
+        avatar = AI_CHAT_AVATAR if role == "assistant" else USER_CHAT_AVATAR
+        if role != "assistant" and st.session_state.get("profile_avatar_bytes"):
+            try:
+                from PIL import Image
+                avatar = Image.open(io.BytesIO(st.session_state["profile_avatar_bytes"])).convert("RGB")
+            except Exception:
+                avatar = USER_CHAT_AVATAR
+        with st.chat_message(role, avatar=avatar):
+            image_match = re.search(r"\\[\\[NEXTGEN_IMAGE:([A-Za-z0-9+/=]+)\\]\\]", content)
+            visible_content = re.sub(r"\\[\\[NEXTGEN_IMAGE:[A-Za-z0-9+/=]+\\]\\]", "", content).strip()
+            if visible_content:
+                st.markdown(visible_content)
+            if image_match:
+                try:
+                    image_bytes = base64.b64decode(image_match.group(1))
+                    st.image(image_bytes, use_container_width=True)
+                    st.download_button(
+                        "⬇ Download image", image_bytes,
+                        file_name=f"nextgen_chat_image_{message_index}.png",
+                        mime="image/png", key=f"chat_image_download_{message_index}"
+                    )
+                except Exception:
+                    st.warning("This saved image could not be displayed. Please generate it again.")
+            if role == "assistant" and not image_match:
                 render_answer_controls(content, f"chat_{message_index}")
 
-        if role == "assistant":
+        if role == "assistant" and content.strip():
             action_cols = st.columns(5)
             for action_index, (action_label, action_prompt) in enumerate(followup_actions):
                 with action_cols[action_index]:
@@ -2154,177 +2277,113 @@ elif page == "AI Chat":
                         st.rerun()
 
     with st.container(border=True):
-
-        live_col, input_col = st.columns(
-            [1.0, 8.5],
-            vertical_alignment="center"
-        )
-
+        live_col, input_col = st.columns([1.0, 8.5], vertical_alignment="center")
         with live_col:
-
             if CF_LIVE_URL:
-                st.link_button(
-                    "◉ Live",
-                    CF_LIVE_URL,
-                    use_container_width=True
-                )
+                st.link_button("◉ Live", CF_LIVE_URL, use_container_width=True)
             else:
-                st.button(
-                    "◉ Live",
-                    disabled=True,
-                    help="Add CLOUDFLARE_VOICE_URL in Streamlit Secrets.",
-                    use_container_width=True
-                )
-
+                st.button("◉ Live", disabled=True, help="Add CLOUDFLARE_VOICE_URL in Streamlit Secrets.", use_container_width=True)
         with input_col:
-
             submitted = st.chat_input(
                 "Message NEXTGEN AI...",
                 key="nextgen_chat_input",
                 accept_file=True,
                 accept_audio=True,
-                file_type=["pdf", "txt", "png", "jpg", "jpeg"],
+                file_type=["pdf", "txt", "png", "jpg", "jpeg", "webp"],
                 max_upload_size=20
             )
 
     quick_prompt = st.session_state.pop("quick_prompt", None)
     if submitted is not None or quick_prompt:
-
         user_text = (submitted.text or "") if submitted is not None else quick_prompt
-        file_context = ""
-
         attached_files = submitted.files if submitted is not None else []
+        image_files, file_context = [], ""
+
         for uploaded in (attached_files or []):
-
             filename = uploaded.name.lower()
-
-            if filename.endswith(".txt"):
-
-                file_context += "\n\n[Attached text]\n"
-                file_context += uploaded.getvalue().decode(
-                    "utf-8", errors="ignore"
-                )[:20000]
-
+            if filename.endswith((".png", ".jpg", ".jpeg", ".webp")):
+                image_files.append(uploaded)
+            elif filename.endswith(".txt"):
+                file_context += "\\n\\n[Attached text]\\n" + uploaded.getvalue().decode("utf-8", errors="ignore")[:20000]
             elif filename.endswith(".pdf"):
-
                 try:
                     from pypdf import PdfReader
-
                     reader = PdfReader(io.BytesIO(uploaded.getvalue()))
-
-                    extracted = "\n".join(
-                        p.extract_text() or ""
-                        for p in reader.pages
-                    )
-
-                    file_context += "\n\n[Attached PDF]\n"
-                    file_context += extracted[:25000]
-
-                except Exception as e:
-                    st.warning(f"Could not read {uploaded.name}: {e}")
-
-            elif filename.endswith((".png", ".jpg", ".jpeg")):
-
-                st.info(
-                    f"{uploaded.name} attached. Image understanding "
-                    "is not enabled in this text-chat build."
-                )
+                    extracted = "\\n".join(p.extract_text() or "" for p in reader.pages)
+                    file_context += "\\n\\n[Attached PDF]\\n" + extracted[:25000]
+                except Exception as exc:
+                    st.warning(f"Could not read {uploaded.name}: {exc}")
 
         if submitted is not None and submitted.audio is not None:
-
             with st.spinner("Converting your voice to text..."):
-
                 try:
                     voice_text = transcribe_audio(submitted.audio)
-                    user_text = (user_text + "\n" + voice_text).strip()
-
-                except Exception as e:
-                    st.error(f"Voice transcription failed: {e}")
+                    user_text = (user_text + "\\n" + voice_text).strip()
+                except Exception as exc:
+                    st.error(f"Voice transcription failed: {exc}")
 
         user_text = (user_text + file_context).strip()
+        if image_files and not user_text:
+            user_text = "Please analyse the attached image(s)."
+        if image_files:
+            user_text += "\\n\\n[Image attachment(s): " + ", ".join(x.name for x in image_files) + "]"
 
         if user_text:
-
             st.session_state.messages.append(("user", user_text))
-
-            save_message(
-                st.session_state.chat_id,
-                USER_ID,
-                "user",
-                user_text
-            )
-
+            save_message(st.session_state.chat_id, USER_ID, "user", user_text)
             if len(st.session_state.messages) == 1:
                 set_chat_title(st.session_state.chat_id, USER_ID, user_text[:48])
 
-            api_messages = [
-                {"role": role, "content": content}
-                for role, content in st.session_state.messages[-20:]
-            ]
-            if api_messages:
-                api_messages[-1]["content"] += (
-                    f"\n\nResponse mode: {response_mode if 'response_mode' in locals() else st.session_state.chat_response_mode}. "
-                    f"Answer format: {output_format if 'output_format' in locals() else st.session_state.chat_output_format}. "
-                    "Follow this preference while keeping the answer accurate and readable."
-                )
+            # Chat can create a logo, poster or picture directly from a normal prompt.
+            if is_image_generation_request(user_text) and not image_files:
+                try:
+                    with st.spinner("NEXTGEN AI is planning and generating your image..."):
+                        art_prompt = create_art_direction(user_text, "Chat image / logo / artwork")
+                        generated = cloudflare_image(art_prompt)
+                    marker = "\\n\\n[[NEXTGEN_IMAGE:" + base64.b64encode(generated).decode("ascii") + "]]"
+                    answer = "✦ I created this image from your idea." + marker
+                    st.session_state.messages.append(("assistant", answer))
+                    save_message(st.session_state.chat_id, USER_ID, "assistant", answer)
+                    st.session_state.last_provider = "AI Art Direction + Cloudflare Image"
+                except Exception as exc:
+                    answer = "I couldn't generate the image. Check that Cloudflare image credentials and model access are configured.\\n\\nTechnical detail: " + str(exc)[:500]
+                    st.session_state.messages.append(("assistant", answer))
+                    save_message(st.session_state.chat_id, USER_ID, "assistant", answer)
+                st.rerun()
 
             with st.spinner("NEXTGEN AI is thinking..."):
                 try:
-                    search_results = []
-
-                    # AI decides whether fresh web information is needed.
-                    if ai_should_search_web(user_text):
-                        try:
-                            search_results = smart_web_search(
-                                user_text,
-                                max_results=5
+                    if image_files:
+                        answer = gemini_vision_request(user_text, image_files)
+                        provider = "Gemini Vision"
+                    else:
+                        api_messages = [
+                            {"role": role, "content": content}
+                            for role, content in st.session_state.messages[-20:]
+                        ]
+                        search_results = []
+                        if ai_should_search_web(user_text):
+                            try:
+                                search_results = smart_web_search(user_text, max_results=5)
+                            except Exception as search_error:
+                                st.warning("Web search is unavailable; answering with configured AI models. " + str(search_error)[:180])
+                        if search_results:
+                            api_messages.append({"role": "user", "content": format_search_context(search_results)})
+                        answer, provider = ask_ai(api_messages)
+                        if search_results:
+                            answer += "\\n\\n**Web sources**\\n" + "\\n".join(
+                                f"- [{item['title']}]({item['url']})" for item in search_results
                             )
-                        except Exception as search_error:
-                            st.warning(
-                                "Web search failed. I will answer using the "
-                                "configured AI model only. "
-                                + str(search_error)[:200]
-                            )
-
-                    if search_results:
-                        api_messages.append({
-                            "role": "user",
-                            "content": format_search_context(search_results)
-                        })
-
-                    answer, provider = ask_ai(api_messages)
-
-                    if search_results:
-                        answer += "\n\n**Web sources**\n" + "\n".join(
-                            f"- [{item['title']}]({item['url']})"
-                            for item in search_results
-                        )
-
                     st.session_state.messages.append(("assistant", answer))
-                    save_message(
-                        st.session_state.chat_id,
-                        USER_ID,
-                        "assistant",
-                        answer
-                    )
+                    save_message(st.session_state.chat_id, USER_ID, "assistant", answer)
                     st.session_state.last_provider = provider
-
-                except Exception as e:
-                    error_answer = (
-                        "I could not complete this response because the configured AI providers failed.\n\n"
-                        "Technical detail: " + str(e)[:900]
-                    )
-                    st.session_state.messages.append(("assistant", error_answer))
-                    save_message(
-                        st.session_state.chat_id,
-                        USER_ID,
-                        "assistant",
-                        error_answer
-                    )
-
+                except Exception as exc:
+                    answer = "I couldn't complete this response because the configured AI service failed.\\n\\nTechnical detail: " + str(exc)[:700]
+                    st.session_state.messages.append(("assistant", answer))
+                    save_message(st.session_state.chat_id, USER_ID, "assistant", answer)
             st.rerun()
 
-    st.caption("Your assistant is ready whenever you are. Plus and Mic are built into the chat input.")
+    st.caption("NEXTGEN AI automatically chooses how to answer. Upload an image or ask it to create a logo, poster or picture directly in this chat.")
 
 # ============================================================
 # LIVE VOICE
@@ -2364,95 +2423,60 @@ elif page == "AI Image Studio":
 
     hero(
         "AI Image Studio",
-        "Create artwork with styles, composition controls and social-media ratios."
+        "Describe your idea. NEXTGEN AI decides composition, camera framing, lighting and fine details automatically."
     )
-
-    st.markdown("### Describe your image")
-
     image_mode = st.selectbox(
         "＋ Choose creation type",
-        ["Text to Image", "Cinematic Poster", "Anime Artwork", "Logo Concept",
-         "YouTube Thumbnail", "Instagram Post", "Product Photography",
-         "Fantasy Art", "Devotional Artwork", "Character Design", "Book Cover",
-         "Wallpaper", "Story Scene", "Professional Portrait"]
+        ["Let AI decide", "Logo Concept", "Cinematic Poster", "Anime Artwork", "YouTube Thumbnail",
+         "Instagram Post", "Product Photography", "Fantasy Art", "Devotional Artwork",
+         "Character Design", "Book Cover", "Wallpaper", "Story Scene", "Professional Portrait"],
+        key="image_mode_v14"
     )
-
     prompt = st.text_area(
-        "Image prompt",
-        placeholder="Describe the subject, background, mood, colours, clothing, lighting and details...",
-        height=120,
-        key="image_prompt"
+        "Describe your image",
+        placeholder="Example: Create a premium black-and-gold logo for my video editing brand. Make it bold, memorable and clean.",
+        height=130, key="image_prompt_v14"
     )
-
     style_options = [
-        "Cinematic realism", "Ultra-realistic photography", "3D Pixar-like animation",
-        "Anime", "Manga ink illustration", "Watercolor painting", "Oil painting",
-        "Digital concept art", "Fantasy illustration", "Cyberpunk neon",
+        "AI chooses the best style", "Cinematic realism", "Ultra-realistic photography",
+        "3D illustration", "Anime", "Manga ink illustration", "Watercolor painting",
+        "Oil painting", "Digital concept art", "Fantasy illustration", "Cyberpunk neon",
         "Vintage film", "Minimalist", "Luxury editorial", "Dark dramatic",
-        "Indian festive art", "Devotional traditional art", "Comic-book style",
-        "Clay 3D", "Isometric 3D", "Ghibli-inspired soft animation look",
-        "Retro 90s poster", "Street photography", "Architectural visualization",
-        "Product studio photography", "Paper-cut craft", "Pixel art"
+        "Indian festive art", "Traditional devotional art", "Comic-book style",
+        "Isometric 3D", "Retro poster", "Street photography", "Product studio photography",
+        "Paper-cut craft", "Pixel art"
     ]
-    style = st.selectbox("Choose an art style", style_options, index=0)
-
-    col_a, col_b = st.columns(2)
-    with col_a:
-        aspect = st.selectbox(
-            "Aspect ratio / composition",
-            ["9:16 — Reels / Shorts / Stories", "16:9 — YouTube / Landscape",
-             "1:1 — Square post", "4:5 — Instagram portrait",
-             "3:4 — Portrait artwork", "4:3 — Classic landscape",
-             "3:2 — Photography", "2:3 — Poster / Book cover"]
-        )
-    with col_b:
-        lighting = st.selectbox(
-            "Lighting & mood",
-            ["Cinematic dramatic lighting", "Golden hour", "Soft natural light",
-             "Studio lighting", "Neon night lighting", "Sunrise glow",
-             "Moody shadows", "Bright colourful lighting", "Candlelight"]
-        )
-
-    col_c, col_d = st.columns(2)
-    with col_c:
-        camera = st.selectbox(
-            "Camera / framing",
-            ["Wide shot", "Medium shot", "Close-up", "Extreme close-up",
-             "Low-angle hero shot", "Top-down view", "Eye-level portrait",
-             "Macro detail", "Full-body composition"]
-        )
-    with col_d:
-        detail_level = st.selectbox(
-            "Detail level", ["Balanced detail", "Highly detailed", "Clean minimal detail", "Fine textures and sharp focus"]
-        )
-
-    negative_prompt = st.text_input(
-        "Avoid (optional)",
-        placeholder="e.g. blurry, text errors, extra fingers, watermark, clutter"
+    style = st.selectbox("Art style", style_options, key="image_style_v14")
+    aspect = st.selectbox(
+        "Canvas format",
+        ["AI chooses the best ratio", "9:16 — Reels / Shorts / Stories", "16:9 — YouTube / Landscape",
+         "1:1 — Square post", "4:5 — Instagram portrait", "3:4 — Portrait artwork",
+         "4:3 — Classic landscape", "3:2 — Photography", "2:3 — Poster / Book cover"],
+        key="image_aspect_v14"
     )
+    avoid = st.text_input("Anything to avoid? (optional)", placeholder="e.g. watermark, clutter, blurry text", key="image_avoid_v14")
+    st.caption("Camera framing, lighting and detail level are handled automatically by AI. Exact text rendering depends on the image model.")
 
-    st.caption("The selected ratio guides the composition prompt. The connected image model may not return an exact pixel ratio.")
-
-    if st.button("✦ Generate Image", use_container_width=True):
+    if st.button("✦ Generate Image", key="image_generate_v14", use_container_width=True):
         if not prompt.strip():
-            st.warning("Please write an image prompt.")
+            st.warning("Describe your image idea first.")
         else:
-            full_prompt = (
-                f"{image_mode}. Art direction: {style}. Subject and scene: {prompt}. "
-                f"Composition ratio: {aspect}. Lighting: {lighting}. Camera framing: {camera}. "
-                f"Quality: {detail_level}. Create a polished, coherent image with clear subject placement. "
-                + (f"Avoid: {negative_prompt}." if negative_prompt.strip() else "")
-            )
-            with st.spinner("Creating your image..."):
-                try:
-                    result = cloudflare_image(full_prompt)
-                    st.image(result, use_container_width=True)
-                    st.download_button(
-                        "↓ Download Image", data=result,
-                        file_name="nextgen_image.png", mime="image/png"
+            try:
+                with st.spinner("AI is planning the artwork and generating it..."):
+                    direction = create_art_direction(
+                        f"Creation type: {image_mode}. Style preference: {style}. Canvas: {aspect}. User idea: {prompt}. Avoid: {avoid or 'No extra restrictions.'}",
+                        image_mode
                     )
-                except Exception as exc:
-                    st.error("Image generation failed: " + str(exc))
+                    result = cloudflare_image(direction)
+                    st.session_state.latest_studio_image = result
+                    st.session_state.latest_studio_prompt = direction
+                st.success("Your image has been generated.")
+            except Exception as exc:
+                st.error("Image generation failed: " + str(exc))
+
+    if st.session_state.get("latest_studio_image"):
+        st.image(st.session_state.latest_studio_image, use_container_width=True)
+        st.download_button("↓ Download Image", data=st.session_state.latest_studio_image, file_name="nextgen_image.png", mime="image/png", key="download_image_v14")
 
 
 # ============================================================
@@ -2498,35 +2522,36 @@ elif page == "Website Builder":
 # ============================================================
 
 elif page == "App Builder":
-    hero("AI App Builder", "Generate practical application starter code from your idea.")
-    app_platform = st.selectbox("Application platform", ["Python + Streamlit", "Python CLI", "HTML + CSS + JavaScript", "React frontend starter", "Flask web app"], key="app_platform")
-    app_prompt = st.text_area("Describe the application", placeholder="Example: Build a student task manager with add, complete, delete and search tasks...", height=150, key="app_prompt")
-    app_level = st.selectbox("Code detail", ["Beginner-friendly with comments", "Clean production-style starter", "Detailed with explanation"], key="app_level")
-
-    if st.button("✦ Generate App Code", key="generate_app_code", use_container_width=True):
+    hero("AI App Builder", "Describe what you want to build. NEXTGEN AI chooses a sensible platform, structure and essential features.")
+    app_prompt = st.text_area(
+        "What app do you want to create?",
+        placeholder="Example: Build a student task manager with login, add/edit/delete tasks, search and a clean mobile-friendly dashboard.",
+        height=170, key="app_prompt_v14"
+    )
+    if st.button("✦ Build my app", key="generate_app_code_v14", use_container_width=True):
         if len(app_prompt.strip()) < 12:
-            st.warning("Please describe the app in a little more detail.")
+            st.warning("Describe your app idea in a little more detail.")
         else:
-            request_text = ("Create a working starter application for this idea: " + app_prompt
-                + "\nTarget platform: " + app_platform + ".\nCode style: " + app_level
-                + ".\nReturn complete code for the main runnable file with required imports, input validation, "
-                + "useful error handling, and comments. Never invent API keys. If external dependencies are "
-                + "required, list them after the code. Do not claim the code was executed or deployed. "
-                + "Use markdown code fences and identify the language.")
-            with st.spinner("Building your application..."):
+            request_text = (
+                "Act as a senior full-stack software architect and developer. Build a practical, runnable starter app for this request. "
+                "Choose the most suitable technology and architecture yourself; do not ask the user to choose a platform or detail level. "
+                "Implement only essential features implied by the request, with validation, readable structure, error handling, "
+                "responsive UI when relevant, and safe secret handling. Return complete runnable code, a concise project structure, "
+                "and exact install/run commands. Never invent API keys or claim code was executed or deployed.\\n\\nUSER IDEA:\\n" + app_prompt
+            )
+            with st.spinner("NEXTGEN AI is designing and building your app..."):
                 try:
                     result, provider = ask_ai([{"role": "user", "content": request_text}])
                     st.session_state.app_builder_result = result
                     st.session_state.app_builder_provider = provider
                 except Exception as exc:
                     st.error("App generation failed: " + str(exc))
-
     if st.session_state.get("app_builder_result"):
         st.markdown("### Generated application")
         st.caption("Created with NEXTGEN AI")
         st.markdown(st.session_state.app_builder_result)
-        render_answer_controls(st.session_state.app_builder_result, "app_builder_result")
-        st.download_button("↓ Download generated code as TXT", data=st.session_state.app_builder_result.encode("utf-8"), file_name="generated_app_code.txt", mime="text/plain", key="download_generated_app")
+        render_answer_controls(st.session_state.app_builder_result, "app_builder_result_v14")
+        st.download_button("↓ Download generated project instructions", data=st.session_state.app_builder_result.encode("utf-8"), file_name="generated_app_project.txt", mime="text/plain", key="download_generated_app_v14")
 
 
 # ============================================================
@@ -3136,8 +3161,8 @@ elif page == "Settings":
     """, unsafe_allow_html=True)
 
     st.markdown("### ✨ Personalize your experience")
-    appearance_tab, chat_tab, profile_tab = st.tabs([
-        "🎨 Appearance", "💬 Chat preferences", "👤 Your profile"
+    appearance_tab, profile_tab = st.tabs([
+        "🎨 Appearance", "👤 Your profile"
     ])
 
     with appearance_tab:
@@ -3153,23 +3178,16 @@ elif page == "Settings":
             st.rerun()
         st.caption("Your theme is applied across the workspace.")
 
-    with chat_tab:
-        st.write("Choose how NEXTGEN AI should usually respond.")
-        st.selectbox(
-            "Preferred response style",
-            ["Balanced", "Deep analysis", "Step-by-step tutor", "Concise answer", "Creative mode"],
-            key="chat_response_mode"
-        )
-        st.selectbox(
-            "Preferred answer layout",
-            ["Automatic", "Structured bullets", "Table", "Checklist", "Examples first"],
-            key="chat_output_format"
-        )
-        st.caption("You can still change these choices inside AI Chat whenever you like.")
-
     with profile_tab:
         current_user = st.session_state.user
         st.markdown("#### Welcome to your workspace")
+        profile_photo = st.file_uploader("Upload your profile photo (optional)", type=["png", "jpg", "jpeg", "webp"], key="profile_photo_upload")
+        if profile_photo is not None:
+            st.session_state["profile_avatar_bytes"] = profile_photo.getvalue()
+            st.image(profile_photo.getvalue(), width=110, caption="Your chat avatar")
+        elif st.session_state.get("profile_avatar_bytes"):
+            st.image(st.session_state["profile_avatar_bytes"], width=110, caption="Your chat avatar")
+        st.caption("Your own face appears in chat only if you choose to upload a photo here.")
         st.write("**Username:**", current_user.get("username", "Guest"))
         st.write(
             "**Account type:**",
@@ -3217,8 +3235,8 @@ elif page == "Editing Studio":
         label="NEXTGEN CREATOR LAB"
     )
 
-    ffmpeg_path = shutil.which("ffmpeg")
-    ffprobe_path = shutil.which("ffprobe")
+    ffmpeg_path = get_ffmpeg_binary()
+    ffprobe_path = None  # not required by the current editor workflow
     top_a, top_b, top_c = st.columns(3)
     with top_a:
         metric("PHOTO WORKFLOW", "READY", "PIL-powered image adjustments")
@@ -3228,7 +3246,7 @@ elif page == "Editing Studio":
         metric("LEARNING", "ALL LEVELS", "Phone, camera, handheld and gimbal")
 
     if not ffmpeg_path:
-        st.warning("FFmpeg was not found on this computer/server. Photo editing and learning still work. Install FFmpeg and add it to PATH to enable video export.")
+        st.warning("The video engine is unavailable in this environment. Install the Python dependencies from requirements_NEXTGEN_AI_V14.txt, then restart Streamlit.")
 
     edit_tabs = st.tabs([
         "✂ Manual Photo Edit",
@@ -3300,106 +3318,180 @@ elif page == "Editing Studio":
 
     # VIDEO EDITOR
     with edit_tabs[1]:
-        st.subheader("Video Editor")
-        st.caption("This first integrated video workspace performs real trimming, resizing, aspect-ratio conversion, speed changes, audio control and colour finishing with FFmpeg.")
+        st.subheader("Multi-Clip Video Editor")
+        st.caption("Add multiple clips, set their trim points and speed, arrange the upload order, add a title or soundtrack, and export one MP4.")
         if not ffmpeg_path:
-            st.info("Install FFmpeg on the machine running Streamlit to use video editing. The rest of Editing Studio remains available.")
+            st.error("The portable video engine is not available. Install the supplied dependencies with: pip install -r requirements_NEXTGEN_AI_V14.txt")
         else:
-            video_file = st.file_uploader("Upload a video", type=["mp4", "mov", "m4v", "mkv", "webm", "avi"], key="edit_video_upload")
-            if video_file:
-                st.video(video_file)
-                with st.expander("Video information", expanded=False):
-                    st.write(f"File: {video_file.name}")
-                    st.write(f"Size: {video_file.size / (1024 * 1024):.2f} MB")
-                st.markdown("**Timeline and output settings**")
-                col1, col2, col3 = st.columns(3)
-                with col1:
-                    trim_start = st.number_input("Start time (seconds)", min_value=0.0, value=0.0, step=0.5, key="vid_start")
-                with col2:
-                    trim_end = st.number_input("End time (seconds; 0 = full clip)", min_value=0.0, value=0.0, step=0.5, key="vid_end")
-                with col3:
-                    aspect = st.selectbox("Aspect ratio", ["Keep original", "9:16 Vertical", "16:9 Landscape", "1:1 Square", "4:5 Portrait"], key="vid_aspect")
-                col4, col5, col6 = st.columns(3)
-                with col4:
-                    speed = st.selectbox("Playback speed", [0.5, 0.75, 1.0, 1.25, 1.5, 2.0], index=2, key="vid_speed")
-                with col5:
-                    resolution = st.selectbox("Output resolution", ["Keep / 1080p max", "720p", "1080p", "4K"], index=0, key="vid_resolution")
-                with col6:
-                    colour = st.selectbox("Colour finish", ["Natural", "Warm", "Cool", "Black & White", "High Contrast"], key="vid_colour")
-                mute_audio = st.checkbox("Mute original audio", value=False, key="vid_mute")
-                if trim_end > 0 and trim_end <= trim_start:
-                    st.error("End time must be greater than start time.")
-                elif st.button("⚙ Process and export video", key="process_video", use_container_width=True):
-                    try:
-                        with st.spinner("Processing video locally with FFmpeg…"):
-                            with tempfile.TemporaryDirectory(prefix="nextgen_edit_") as temp_dir:
-                                in_path = os.path.join(temp_dir, "input_media")
-                                out_path = os.path.join(temp_dir, "nextgen_edited.mp4")
-                                with open(in_path, "wb") as f:
-                                    f.write(video_file.getbuffer())
-                                cmd = [ffmpeg_path, "-y", "-hide_banner", "-loglevel", "error"]
-                                if trim_start > 0:
-                                    cmd += ["-ss", str(trim_start)]
-                                cmd += ["-i", in_path]
-                                if trim_end > 0:
-                                    cmd += ["-t", str(trim_end - trim_start)]
-                                filters = []
-                                if aspect == "9:16 Vertical":
-                                    filters.append("scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920")
-                                elif aspect == "16:9 Landscape":
-                                    filters.append("scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080")
-                                elif aspect == "1:1 Square":
-                                    filters.append("scale=1080:1080:force_original_aspect_ratio=increase,crop=1080:1080")
-                                elif aspect == "4:5 Portrait":
-                                    filters.append("scale=1080:1350:force_original_aspect_ratio=increase,crop=1080:1350")
-                                elif resolution == "720p":
-                                    filters.append("scale=-2:720")
-                                elif resolution == "1080p":
-                                    filters.append("scale=-2:1080")
-                                elif resolution == "4K":
-                                    filters.append("scale=-2:2160")
-                                if colour == "Warm":
-                                    filters.append("eq=saturation=1.08:gamma_r=1.04:gamma_b=0.96")
-                                elif colour == "Cool":
-                                    filters.append("eq=saturation=1.04:gamma_r=0.96:gamma_b=1.05")
-                                elif colour == "Black & White":
-                                    filters.append("hue=s=0")
-                                elif colour == "High Contrast":
-                                    filters.append("eq=contrast=1.16:saturation=0.92")
-                                if filters:
-                                    cmd += ["-vf", ",".join(filters)]
-                                if speed != 1.0:
-                                    filters.append(f"setpts={1.0 / speed}*PTS")
-                                    # Keep all video filters in one chain so speed does not override crop/colour filters.
-                                    if not mute_audio:
-                                        cmd += ["-af", f"atempo={speed}"]
-                                if filters:
-                                    # Replace any earlier -vf value with the complete combined filter chain.
-                                    if "-vf" in cmd:
-                                        vf_index = cmd.index("-vf")
-                                        cmd[vf_index + 1] = ",".join(filters)
+            video_files = st.file_uploader(
+                "＋ Add video clips (select multiple)",
+                type=["mp4", "mov", "m4v", "mkv", "webm", "avi"],
+                accept_multiple_files=True,
+                key="edit_video_upload_v14"
+            )
+            if video_files:
+                st.caption(f"{len(video_files)} clip(s) added. Clips are joined in the order shown below.")
+                clip_settings = []
+                for clip_index, clip in enumerate(video_files):
+                    with st.expander(f"Clip {clip_index + 1} · {clip.name}", expanded=(clip_index == 0)):
+                        c1, c2, c3 = st.columns(3)
+                        with c1:
+                            clip_start = st.number_input("Start (seconds)", min_value=0.0, value=0.0, step=0.5, key=f"clip_start_v14_{clip_index}")
+                        with c2:
+                            clip_end = st.number_input("End (seconds; 0 = full clip)", min_value=0.0, value=0.0, step=0.5, key=f"clip_end_v14_{clip_index}")
+                        with c3:
+                            clip_speed = st.selectbox("Speed", [0.5, 0.75, 1.0, 1.25, 1.5, 2.0], index=2, key=f"clip_speed_v14_{clip_index}")
+                        clip_settings.append({"file": clip, "start": float(clip_start), "end": float(clip_end), "speed": float(clip_speed)})
+
+                o1, o2, o3 = st.columns(3)
+                with o1:
+                    aspect = st.selectbox("Canvas ratio", ["9:16 Vertical", "16:9 Landscape", "1:1 Square", "4:5 Portrait"], key="multi_vid_aspect_v14")
+                with o2:
+                    resolution = st.selectbox("Resolution", ["720p", "1080p"], index=1, key="multi_vid_resolution_v14")
+                with o3:
+                    colour = st.selectbox("Colour finish", ["Natural", "Cinematic", "Warm", "Cool", "Black & White", "High Contrast"], key="multi_vid_colour_v14")
+                title_overlay = st.text_input("Optional opening title", key="multi_vid_title_v14", placeholder="Your title")
+                music_file = st.file_uploader("Optional background music", type=["mp3", "wav", "m4a", "aac"], key="multi_vid_music_v14")
+                music_volume = st.slider("Music volume", 0.0, 1.0, 0.65, 0.05, key="multi_vid_music_volume_v14") if music_file else 0.0
+
+                if st.button("⚙ Render final video", key="render_multi_video_v14", use_container_width=True):
+                    invalid = any(x["end"] > 0 and x["end"] <= x["start"] for x in clip_settings)
+                    if invalid:
+                        st.error("Every clip's end time must be greater than its start time.")
+                    else:
+                        try:
+                            with st.spinner("Rendering and joining clips. This may take a few minutes..."):
+                                with tempfile.TemporaryDirectory(prefix="nextgen_edit_") as temp_dir:
+                                    normalized = []
+                                    if aspect == "9:16 Vertical":
+                                        width, height = (720, 1280) if resolution == "720p" else (1080, 1920)
+                                    elif aspect == "16:9 Landscape":
+                                        width, height = (1280, 720) if resolution == "720p" else (1920, 1080)
+                                    elif aspect == "1:1 Square":
+                                        width, height = (720, 720) if resolution == "720p" else (1080, 1080)
                                     else:
-                                        cmd += ["-vf", ",".join(filters)]
-                                if mute_audio:
-                                    cmd += ["-an"]
-                                cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"]
-                                if not mute_audio:
-                                    cmd += ["-c:a", "aac", "-b:a", "192k"]
-                                cmd += ["-movflags", "+faststart", out_path]
-                                result = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-                                if result.returncode != 0 or not os.path.exists(out_path):
-                                    raise RuntimeError((result.stderr or "FFmpeg export failed")[-1800:])
-                                with open(out_path, "rb") as f:
-                                    rendered_video = f.read()
-                        st.success(f"Video exported successfully · {len(rendered_video) / (1024 * 1024):.2f} MB")
-                        st.video(rendered_video)
-                        st.download_button("⬇ Download edited MP4", rendered_video, file_name="nextgen_edited_video.mp4", mime="video/mp4", use_container_width=True)
-                    except subprocess.TimeoutExpired:
-                        st.error("Video processing took too long and was stopped. Try a shorter clip or lower resolution.")
-                    except Exception as exc:
-                        st.error(f"Video export failed: {exc}")
+                                        width, height = (720, 900) if resolution == "720p" else (1080, 1350)
+
+                                    for clip_index, setting in enumerate(clip_settings):
+                                        input_path = os.path.join(temp_dir, f"input_{clip_index}.bin")
+                                        output_path = os.path.join(temp_dir, f"clip_{clip_index}.mp4")
+                                        with open(input_path, "wb") as f:
+                                            f.write(setting["file"].getvalue())
+                                        vf = [
+                                            f"scale={width}:{height}:force_original_aspect_ratio=increase",
+                                            f"crop={width}:{height}", "setsar=1", "fps=30"
+                                        ]
+                                        if setting["speed"] != 1.0:
+                                            vf.append(f"setpts={1.0 / setting['speed']}*PTS")
+                                        if colour == "Cinematic":
+                                            vf.append("eq=contrast=1.12:saturation=0.88")
+                                        elif colour == "Warm":
+                                            vf.append("colorbalance=rs=0.04:bs=-0.04")
+                                        elif colour == "Cool":
+                                            vf.append("colorbalance=rs=-0.04:bs=0.04")
+                                        elif colour == "Black & White":
+                                            vf.append("hue=s=0")
+                                        elif colour == "High Contrast":
+                                            vf.append("eq=contrast=1.16:saturation=0.95")
+                                        cmd = [ffmpeg_path, "-y", "-hide_banner", "-loglevel", "error"]
+                                        if setting["start"] > 0:
+                                            cmd += ["-ss", str(setting["start"])]
+                                        cmd += ["-i", input_path]
+                                        if setting["end"] > 0:
+                                            cmd += ["-t", str(setting["end"] - setting["start"])]
+
+                                        if title_overlay.strip() and clip_index == 0:
+                                            # Render the title as a transparent PNG; this works even when FFmpeg lacks drawtext.
+                                            from PIL import Image, ImageDraw, ImageFont
+                                            title_png = os.path.join(temp_dir, "opening_title.png")
+                                            overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+                                            draw = ImageDraw.Draw(overlay)
+                                            try:
+                                                font = ImageFont.truetype("DejaVuSans-Bold.ttf", max(24, width // 22))
+                                            except Exception:
+                                                font = ImageFont.load_default()
+                                            max_width = int(width * 0.82)
+                                            words = title_overlay.split()
+                                            wrapped, current = [], ""
+                                            for word in words:
+                                                trial = (current + " " + word).strip()
+                                                if draw.textbbox((0, 0), trial, font=font)[2] <= max_width:
+                                                    current = trial
+                                                else:
+                                                    if current:
+                                                        wrapped.append(current)
+                                                    current = word
+                                            if current:
+                                                wrapped.append(current)
+                                            line_heights = [draw.textbbox((0, 0), line, font=font)[3] for line in wrapped]
+                                            total_h = sum(line_heights) + max(8, len(wrapped) * 8)
+                                            y = int(height * 0.10)
+                                            for line, line_h in zip(wrapped, line_heights):
+                                                box = draw.textbbox((0, 0), line, font=font)
+                                                tw = box[2] - box[0]
+                                                tx = (width - tw) // 2
+                                                draw.rounded_rectangle((tx - 24, y - 12, tx + tw + 24, y + line_h + 12), radius=14, fill=(0, 0, 0, 135))
+                                                draw.text((tx, y), line, font=font, fill=(255, 255, 255, 255))
+                                                y += line_h + 16
+                                            overlay.save(title_png)
+                                            cmd += ["-loop", "1", "-i", title_png]
+                                            filter_complex = f"[0:v]{','.join(vf)}[base];[base][1:v]overlay=0:0:shortest=1[outv]"
+                                            cmd += ["-filter_complex", filter_complex, "-map", "[outv]"]
+                                        else:
+                                            cmd += ["-vf", ",".join(vf)]
+
+                                        cmd += [
+                                            "-an", "-c:v", "libx264", "-preset", "veryfast",
+                                            "-crf", "22", "-pix_fmt", "yuv420p",
+                                            "-r", "30", "-movflags", "+faststart", output_path
+                                        ]
+                                        run_ffmpeg(cmd, timeout=900)
+                                        normalized.append(output_path)
+
+                                    concat_file = os.path.join(temp_dir, "concat.txt")
+                                    with open(concat_file, "w", encoding="utf-8") as f:
+                                        for path in normalized:
+                                            f.write("file '" + path.replace("'", "'\\''") + "'\n")
+                                    joined_path = os.path.join(temp_dir, "joined.mp4")
+                                    run_ffmpeg([
+                                        ffmpeg_path, "-y", "-hide_banner", "-loglevel", "error",
+                                        "-f", "concat", "-safe", "0", "-i", concat_file,
+                                        "-c", "copy", joined_path
+                                    ], timeout=900)
+
+                                    final_path = os.path.join(temp_dir, "NEXTGEN_AI_Final.mp4")
+                                    if music_file:
+                                        music_path = os.path.join(temp_dir, "music_track")
+                                        with open(music_path, "wb") as f:
+                                            f.write(music_file.getvalue())
+                                        run_ffmpeg([
+                                            ffmpeg_path, "-y", "-hide_banner", "-loglevel", "error",
+                                            "-i", joined_path, "-stream_loop", "-1", "-i", music_path,
+                                            "-filter:a", f"volume={music_volume}",
+                                            "-map", "0:v:0", "-map", "1:a:0",
+                                            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                                            "-shortest", "-movflags", "+faststart", final_path
+                                        ], timeout=900)
+                                    else:
+                                        shutil.copyfile(joined_path, final_path)
+                                    with open(final_path, "rb") as f:
+                                        rendered_video = f.read()
+
+                            st.success(f"Video export complete · {len(rendered_video) / (1024 * 1024):.1f} MB")
+                            st.video(rendered_video)
+                            st.download_button(
+                                "⬇ Download final MP4", rendered_video,
+                                file_name="NEXTGEN_AI_Edited_Project.mp4",
+                                mime="video/mp4", use_container_width=True,
+                                key="download_multi_video_v14"
+                            )
+                            st.caption("This editor currently exports silent source clips with an optional music track. Original clip audio mixing, transitions, keyframes and a drag-and-drop multi-track timeline are future upgrades.")
+                        except subprocess.TimeoutExpired:
+                            st.error("Rendering timed out. Try shorter clips, fewer clips or 720p.")
+                        except Exception as exc:
+                            st.error("Video rendering failed: " + str(exc))
             else:
-                st.info("Upload a video to open the timeline and processing controls.")
+                st.info("Add one or more video clips to start editing.")
 
     # AI EDITING ASSISTANT
     with edit_tabs[2]:

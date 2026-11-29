@@ -8,6 +8,9 @@ import base64
 import sqlite3
 import hashlib
 import secrets
+import shutil
+import subprocess
+import tempfile
 import requests
 from html.parser import HTMLParser
 from urllib.parse import urlparse, parse_qs, unquote
@@ -20,8 +23,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # ============================================================
-# NEXTGEN AI V12
-# Existing visual theme preserved; reliability and Study Zone improvements
+# NEXTGEN AI V13
+# V12 workspace preserved with integrated Editing Studio
 # ============================================================
 
 st.set_page_config(
@@ -1644,6 +1647,7 @@ with st.sidebar:
         ("✦", "AI Chat"),
         ("▱", "Study Zone"),
         ("▧", "AI Image Studio"),
+        ("✂", "Editing Studio"),
         ("⌕", "Tool Center"),
         ("▥", "Stock Market & Trading Hub"),
         ("▤", "PDF Assistant"),
@@ -1708,7 +1712,7 @@ with st.sidebar:
             st.rerun()
 
     st.markdown(
-        '<div class="small-muted">NEXTGEN AI V12<br>'
+        '<div class="small-muted">NEXTGEN AI V13<br>'
         'Created by Arav</div>',
         unsafe_allow_html=True
     )
@@ -1823,6 +1827,17 @@ if page == "Dashboard":
 
         st.markdown("""
         <div class="dash-feature">
+        <div class="dash-kicker">CREATOR WORKSPACE</div>
+        <h3>✂ Editing Studio</h3>
+        <p>Photo adjustments, practical video processing, AI editing plans and cinematography lessons.</p>
+        </div>
+        """, unsafe_allow_html=True)
+        if st.button("Open Editing Studio", key="dash_editing", use_container_width=True):
+            st.session_state.page = "Editing Studio"
+            st.rerun()
+
+        st.markdown("""
+        <div class="dash-feature">
         <div class="dash-kicker">FINANCE LEARNING</div>
         <h3>▥ Stock Market & Trading Hub</h3>
         <p>Learn the stock market and trading, analyse charts and practise with a virtual portfolio.</p>
@@ -1877,6 +1892,8 @@ if page == "Dashboard":
     - **Stock Market & Trading Hub:** Beginner lessons, uploaded-data chart analysis, company research checklists and paper-portfolio calculations.
     - **Coding School:** Beginner-friendly coding lessons.
     - **AI Image Studio:** Create images from text prompts.
+    - **Editing Studio:** Photo editing, FFmpeg video tools, AI edit planning and cinematography academy.
+    - **Editing Studio:** Manual photo adjustments, FFmpeg-based video processing, AI editing plans and cinematography lessons.
     - **PDF Assistant:** Document question answering.
     - **Website Builder:** Prompt-based responsive website generation.
     - **App Builder:** Prompt-based application starter code.
@@ -3186,6 +3203,281 @@ elif page == "Settings":
 
     st.caption("Settings here control the experience shown in this workspace. "
                "Private service configuration stays out of the user interface.")
+
+
+# ============================================================
+# EDITING STUDIO — PHOTO, VIDEO, AI WORKFLOWS & CINEMATOGRAPHY
+# ============================================================
+
+elif page == "Editing Studio":
+
+    hero(
+        "Editing Studio",
+        "A practical creator workspace: edit your own media, plan edits with AI, and learn cinematography from phone to cinema camera.",
+        label="NEXTGEN CREATOR LAB"
+    )
+
+    ffmpeg_path = shutil.which("ffmpeg")
+    ffprobe_path = shutil.which("ffprobe")
+    top_a, top_b, top_c = st.columns(3)
+    with top_a:
+        metric("PHOTO WORKFLOW", "READY", "PIL-powered image adjustments")
+    with top_b:
+        metric("VIDEO ENGINE", "READY" if ffmpeg_path else "NOT FOUND", "FFmpeg local processing")
+    with top_c:
+        metric("LEARNING", "ALL LEVELS", "Phone, camera, handheld and gimbal")
+
+    if not ffmpeg_path:
+        st.warning("FFmpeg was not found on this computer/server. Photo editing and learning still work. Install FFmpeg and add it to PATH to enable video export.")
+
+    edit_tabs = st.tabs([
+        "✂ Manual Photo Edit",
+        "🎬 Manual Video Edit",
+        "✦ AI Editing Assistant",
+        "🎓 Cinematography Academy",
+        "🧭 Custom Edit Workflow"
+    ])
+
+    # PHOTO EDITOR
+    with edit_tabs[0]:
+        st.subheader("Photo Editor")
+        st.caption("Upload a photo, adjust it with real image-processing controls, preview the result and export it.")
+        photo_file = st.file_uploader("Upload a photo", type=["jpg", "jpeg", "png", "webp", "bmp"], key="edit_photo_upload")
+        if photo_file:
+            try:
+                from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+                original = Image.open(photo_file).convert("RGB")
+                left, right = st.columns(2, gap="large")
+                with left:
+                    st.markdown("**Original**")
+                    st.image(original, use_container_width=True)
+                with right:
+                    st.markdown("**Edit controls**")
+                    brightness = st.slider("Brightness", 0.2, 2.5, 1.0, 0.05, key="photo_brightness")
+                    contrast = st.slider("Contrast", 0.2, 2.5, 1.0, 0.05, key="photo_contrast")
+                    saturation = st.slider("Saturation", 0.0, 2.5, 1.0, 0.05, key="photo_saturation")
+                    sharpness = st.slider("Sharpness", 0.0, 3.0, 1.0, 0.05, key="photo_sharpness")
+                    rotation = st.selectbox("Rotate", [0, 90, 180, 270], key="photo_rotation")
+                    photo_filter = st.selectbox("Creative finish", ["Natural", "Black & White", "Warm", "Cool", "Soft Blur", "Cinematic Contrast"], key="photo_filter")
+                    export_format = st.selectbox("Export format", ["JPEG", "PNG", "WEBP"], key="photo_export_format")
+                edited = ImageEnhance.Brightness(original).enhance(brightness)
+                edited = ImageEnhance.Contrast(edited).enhance(contrast)
+                edited = ImageEnhance.Color(edited).enhance(saturation)
+                edited = ImageEnhance.Sharpness(edited).enhance(sharpness)
+                if rotation:
+                    edited = edited.rotate(rotation, expand=True)
+                if photo_filter == "Black & White":
+                    edited = ImageOps.grayscale(edited).convert("RGB")
+                elif photo_filter == "Warm":
+                    r, g, b = edited.split()
+                    edited = Image.merge("RGB", (r.point(lambda x: min(255, int(x * 1.06))), g, b.point(lambda x: int(x * 0.90))))
+                elif photo_filter == "Cool":
+                    r, g, b = edited.split()
+                    edited = Image.merge("RGB", (r.point(lambda x: int(x * 0.91)), g, b.point(lambda x: min(255, int(x * 1.08)))))
+                elif photo_filter == "Soft Blur":
+                    edited = edited.filter(ImageFilter.GaussianBlur(radius=1.2))
+                elif photo_filter == "Cinematic Contrast":
+                    edited = ImageEnhance.Contrast(edited).enhance(1.18)
+                    edited = ImageEnhance.Color(edited).enhance(0.82)
+                st.markdown("**Edited preview**")
+                st.image(edited, use_container_width=True)
+                output = io.BytesIO()
+                fmt = export_format.upper()
+                if fmt == "JPEG":
+                    edited.save(output, format="JPEG", quality=95, optimize=True)
+                    suffix, mime = "jpg", "image/jpeg"
+                elif fmt == "WEBP":
+                    edited.save(output, format="WEBP", quality=95, method=6)
+                    suffix, mime = "webp", "image/webp"
+                else:
+                    edited.save(output, format="PNG", optimize=True)
+                    suffix, mime = "png", "image/png"
+                st.download_button("⬇ Download edited photo", output.getvalue(), file_name=f"nextgen_edited_photo.{suffix}", mime=mime, use_container_width=True)
+            except Exception as exc:
+                st.error(f"Could not edit this image: {exc}")
+        else:
+            st.info("Upload a photo to activate the editor.")
+
+    # VIDEO EDITOR
+    with edit_tabs[1]:
+        st.subheader("Video Editor")
+        st.caption("This first integrated video workspace performs real trimming, resizing, aspect-ratio conversion, speed changes, audio control and colour finishing with FFmpeg.")
+        if not ffmpeg_path:
+            st.info("Install FFmpeg on the machine running Streamlit to use video editing. The rest of Editing Studio remains available.")
+        else:
+            video_file = st.file_uploader("Upload a video", type=["mp4", "mov", "m4v", "mkv", "webm", "avi"], key="edit_video_upload")
+            if video_file:
+                st.video(video_file)
+                with st.expander("Video information", expanded=False):
+                    st.write(f"File: {video_file.name}")
+                    st.write(f"Size: {video_file.size / (1024 * 1024):.2f} MB")
+                st.markdown("**Timeline and output settings**")
+                col1, col2, col3 = st.columns(3)
+                with col1:
+                    trim_start = st.number_input("Start time (seconds)", min_value=0.0, value=0.0, step=0.5, key="vid_start")
+                with col2:
+                    trim_end = st.number_input("End time (seconds; 0 = full clip)", min_value=0.0, value=0.0, step=0.5, key="vid_end")
+                with col3:
+                    aspect = st.selectbox("Aspect ratio", ["Keep original", "9:16 Vertical", "16:9 Landscape", "1:1 Square", "4:5 Portrait"], key="vid_aspect")
+                col4, col5, col6 = st.columns(3)
+                with col4:
+                    speed = st.selectbox("Playback speed", [0.5, 0.75, 1.0, 1.25, 1.5, 2.0], index=2, key="vid_speed")
+                with col5:
+                    resolution = st.selectbox("Output resolution", ["Keep / 1080p max", "720p", "1080p", "4K"], index=0, key="vid_resolution")
+                with col6:
+                    colour = st.selectbox("Colour finish", ["Natural", "Warm", "Cool", "Black & White", "High Contrast"], key="vid_colour")
+                mute_audio = st.checkbox("Mute original audio", value=False, key="vid_mute")
+                if trim_end > 0 and trim_end <= trim_start:
+                    st.error("End time must be greater than start time.")
+                elif st.button("⚙ Process and export video", key="process_video", use_container_width=True):
+                    try:
+                        with st.spinner("Processing video locally with FFmpeg…"):
+                            with tempfile.TemporaryDirectory(prefix="nextgen_edit_") as temp_dir:
+                                in_path = os.path.join(temp_dir, "input_media")
+                                out_path = os.path.join(temp_dir, "nextgen_edited.mp4")
+                                with open(in_path, "wb") as f:
+                                    f.write(video_file.getbuffer())
+                                cmd = [ffmpeg_path, "-y", "-hide_banner", "-loglevel", "error"]
+                                if trim_start > 0:
+                                    cmd += ["-ss", str(trim_start)]
+                                cmd += ["-i", in_path]
+                                if trim_end > 0:
+                                    cmd += ["-t", str(trim_end - trim_start)]
+                                filters = []
+                                if aspect == "9:16 Vertical":
+                                    filters.append("scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920")
+                                elif aspect == "16:9 Landscape":
+                                    filters.append("scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080")
+                                elif aspect == "1:1 Square":
+                                    filters.append("scale=1080:1080:force_original_aspect_ratio=increase,crop=1080:1080")
+                                elif aspect == "4:5 Portrait":
+                                    filters.append("scale=1080:1350:force_original_aspect_ratio=increase,crop=1080:1350")
+                                elif resolution == "720p":
+                                    filters.append("scale=-2:720")
+                                elif resolution == "1080p":
+                                    filters.append("scale=-2:1080")
+                                elif resolution == "4K":
+                                    filters.append("scale=-2:2160")
+                                if colour == "Warm":
+                                    filters.append("eq=saturation=1.08:gamma_r=1.04:gamma_b=0.96")
+                                elif colour == "Cool":
+                                    filters.append("eq=saturation=1.04:gamma_r=0.96:gamma_b=1.05")
+                                elif colour == "Black & White":
+                                    filters.append("hue=s=0")
+                                elif colour == "High Contrast":
+                                    filters.append("eq=contrast=1.16:saturation=0.92")
+                                if filters:
+                                    cmd += ["-vf", ",".join(filters)]
+                                if speed != 1.0:
+                                    filters.append(f"setpts={1.0 / speed}*PTS")
+                                    # Keep all video filters in one chain so speed does not override crop/colour filters.
+                                    if not mute_audio:
+                                        cmd += ["-af", f"atempo={speed}"]
+                                if filters:
+                                    # Replace any earlier -vf value with the complete combined filter chain.
+                                    if "-vf" in cmd:
+                                        vf_index = cmd.index("-vf")
+                                        cmd[vf_index + 1] = ",".join(filters)
+                                    else:
+                                        cmd += ["-vf", ",".join(filters)]
+                                if mute_audio:
+                                    cmd += ["-an"]
+                                cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"]
+                                if not mute_audio:
+                                    cmd += ["-c:a", "aac", "-b:a", "192k"]
+                                cmd += ["-movflags", "+faststart", out_path]
+                                result = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+                                if result.returncode != 0 or not os.path.exists(out_path):
+                                    raise RuntimeError((result.stderr or "FFmpeg export failed")[-1800:])
+                                with open(out_path, "rb") as f:
+                                    rendered_video = f.read()
+                        st.success(f"Video exported successfully · {len(rendered_video) / (1024 * 1024):.2f} MB")
+                        st.video(rendered_video)
+                        st.download_button("⬇ Download edited MP4", rendered_video, file_name="nextgen_edited_video.mp4", mime="video/mp4", use_container_width=True)
+                    except subprocess.TimeoutExpired:
+                        st.error("Video processing took too long and was stopped. Try a shorter clip or lower resolution.")
+                    except Exception as exc:
+                        st.error(f"Video export failed: {exc}")
+            else:
+                st.info("Upload a video to open the timeline and processing controls.")
+
+    # AI EDITING ASSISTANT
+    with edit_tabs[2]:
+        st.subheader("AI Editing Assistant")
+        st.caption("Describe your footage and the result you want. The assistant creates an actionable edit plan; it does not pretend to render edits that have not been applied.")
+        footage_type = st.selectbox("What are you editing?", ["Product / object video", "Cinematic reel", "Travel video", "Car / bike video", "Portrait video", "YouTube video", "School project", "Photo set", "Other"], key="ai_edit_type")
+        target_platform = st.selectbox("Where will you publish it?", ["Instagram Reel / Shorts (9:16)", "YouTube (16:9)", "Instagram feed (4:5)", "Square post (1:1)", "Personal / other"], key="ai_edit_platform")
+        editing_style = st.selectbox("Desired editing style", ["Cinematic", "Clean professional", "Fast energetic", "Moody / dramatic", "Documentary", "Minimal", "Commercial / advertisement", "Vlog"], key="ai_edit_style")
+        footage_notes = st.text_area("Describe your clips, available shots, music/dialogue and idea", placeholder="Example: 6 phone clips of a perfume bottle near a window; I want a premium 20-second cinematic advertisement.", height=120, key="ai_edit_notes")
+        if st.button("✦ Build my editing plan", key="build_ai_edit_plan", use_container_width=True):
+            if not footage_notes.strip():
+                st.warning("Describe your footage first so the plan can be specific.")
+            else:
+                prompt = f"""Act as an experienced video editor and cinematography mentor. Create a practical edit decision list for this project. Include: concept and hook; shot order with approximate durations; timeline layers (video, titles, sound, music); cut/transition choices with restraint; colour correction and look; sound design; captions; export settings. Separate instructions that can be performed in common editors from creative recommendations. Never claim you edited or rendered the files. Keep advice appropriate for a beginner creator and explain unfamiliar terms.
+PROJECT TYPE: {footage_type}
+PLATFORM: {target_platform}
+STYLE: {editing_style}
+FOOTAGE: {footage_notes}"""
+                try:
+                    with st.spinner("Designing your edit plan…"):
+                        answer, provider = ask_ai([{"role": "user", "content": prompt}])
+                    st.session_state["editing_ai_plan"] = answer
+                    st.session_state["editing_ai_provider"] = provider
+                except Exception as exc:
+                    st.error(f"AI editing assistant is unavailable: {exc}")
+        if st.session_state.get("editing_ai_plan"):
+            st.caption("Generated with " + st.session_state.get("editing_ai_provider", "AI provider"))
+            st.markdown(st.session_state["editing_ai_plan"])
+            st.download_button("⬇ Download edit plan", st.session_state["editing_ai_plan"], file_name="nextgen_edit_plan.md", mime="text/markdown")
+
+    # CINEMATOGRAPHY ACADEMY
+    with edit_tabs[3]:
+        st.subheader("Cinematography Academy")
+        st.caption("Learn the full shooting workflow—not only phone shooting. Choose a subject to get a structured lesson and practical exercise.")
+        academy = {
+            "Camera fundamentals": ["Exposure triangle: aperture, shutter speed and ISO", "Focal length, field of view and lens choice", "Focus modes, autofocus and manual focus", "White balance, colour temperature and profiles", "Frame rates, shutter angle and motion blur", "Resolution, codecs, bitrate and storage"],
+            "Smartphone cinematography": ["Phone camera settings and exposure lock", "Main, ultrawide and telephoto lens use", "Focus and exposure control while recording", "Handheld phone movement and body stability", "Phone audio, lighting and external microphones", "Mobile log/HDR workflows and limitations"],
+            "DSLR and mirrorless": ["Camera body, sensor sizes and lens mounts", "Aperture control and depth of field", "Shutter speed and frame-rate matching", "Manual focus and focus peaking", "Picture profiles, log and dynamic range", "ND filters, rigging and monitoring"],
+            "Camera movement and support": ["Handheld operating and controlled movement", "Tripod framing, pans and tilts", "Monopod and shoulder-rig fundamentals", "Gimbal balancing and safe operating basics", "Slider and controlled tracking shots", "Movement motivation and shot continuity"],
+            "Composition and visual storytelling": ["Rule of thirds and visual balance", "Leading lines, layers and negative space", "Wide, medium, close-up and detail shots", "Foreground, background and depth", "Screen direction and the 180-degree principle", "Storyboarding and shot lists"],
+            "Lighting and audio": ["Natural window light and golden-hour planning", "Three-point lighting concepts", "Diffusion, bounce and negative fill", "Mixed lighting and white-balance decisions", "Clean dialogue recording", "Room tone, ambience and sound effects"],
+            "Editing and post-production": ["Organising footage and selecting takes", "Timeline, tracks and ripple editing", "J-cuts, L-cuts and match cuts", "Colour correction before creative grading", "Music timing and sound mixing", "Captions, delivery formats and export checks"]
+        }
+        academy_area = st.selectbox("Learning path", list(academy.keys()), key="academy_area")
+        lesson = st.selectbox("Lesson", academy[academy_area], key="academy_lesson")
+        lesson_level = st.selectbox("Lesson depth", ["Beginner", "Intermediate", "Advanced"], key="academy_level")
+        device_context = st.selectbox("Equipment context", ["Smartphone only", "DSLR / mirrorless camera", "Handheld", "Gimbal", "Tripod / support", "Mixed equipment"], key="academy_device")
+        if st.button("📚 Teach me this lesson", key="teach_cinematography", use_container_width=True):
+            prompt = f"""Teach a detailed, accurate cinematography lesson. Topic: {lesson}. Learning level: {lesson_level}. Equipment context: {device_context}. Cover what it is, why it matters, core principles, practical setup, common beginner mistakes, a safe step-by-step practice exercise, and how to evaluate the result. Explain technical terms simply. Do not assume the learner owns expensive equipment; give alternatives when possible. For camera movement, focus on safe controlled filming, not risky stunts."""
+            try:
+                with st.spinner("Preparing your cinematography lesson…"):
+                    answer, provider = ask_ai([{"role": "user", "content": prompt}])
+                st.session_state["cinema_lesson_result"] = answer
+                st.session_state["cinema_lesson_provider"] = provider
+            except Exception as exc:
+                st.error(f"Lesson generation failed: {exc}")
+        if st.session_state.get("cinema_lesson_result"):
+            st.caption("Lesson generated with " + st.session_state.get("cinema_lesson_provider", "AI provider"))
+            st.markdown(st.session_state["cinema_lesson_result"])
+            st.download_button("⬇ Download lesson notes", st.session_state["cinema_lesson_result"], file_name="cinematography_lesson.md", mime="text/markdown")
+        st.markdown("#### Complete skill map")
+        st.write("Exposure · Lenses · Focus · Composition · Camera movement · Stabilisation · Lighting · Audio · Directing · Shot lists · Editing grammar · Colour · Delivery")
+
+    # CUSTOM WORKFLOW BUILDER
+    with edit_tabs[4]:
+        st.subheader("Custom Edit Workflow")
+        st.caption("Build a repeatable checklist for a specific project. This creates a tailored workflow; media rendering remains in the photo/video editor tabs.")
+        workflow_name = st.text_input("Project name", placeholder="e.g. Premium perfume reel", key="custom_edit_name")
+        workflow_format = st.selectbox("Project format", ["9:16 Reel", "16:9 YouTube", "4:5 Feed", "1:1 Square", "Photo sequence"], key="custom_edit_format")
+        workflow_capture = st.multiselect("Shooting methods used", ["Smartphone handheld", "Smartphone tripod", "DSLR / mirrorless handheld", "Gimbal", "Tripod", "Natural-light setup", "Studio-light setup"], default=["Smartphone handheld"], key="custom_edit_capture")
+        workflow_tasks = st.multiselect("Workflow stages", ["Plan concept and hook", "Create shot list", "Record wide / medium / close-up coverage", "Check focus and exposure", "Organise and back up footage", "Select best takes", "Assemble rough cut", "Refine pacing and transitions", "Clean dialogue and sound", "Add music and sound effects", "Correct colour", "Apply creative grade", "Add titles and captions", "Review on phone and desktop", "Export and verify file"], default=["Create shot list", "Select best takes", "Assemble rough cut", "Correct colour", "Export and verify file"], key="custom_edit_tasks")
+        if st.button("Create custom workflow", key="create_custom_edit_workflow", use_container_width=True):
+            checklist = [f"# {workflow_name or 'My Editing Project'}", f"**Format:** {workflow_format}", f"**Capture methods:** {', '.join(workflow_capture) if workflow_capture else 'Not selected'}", "", "## Workflow checklist"]
+            checklist += [f"- [ ] {task}" for task in workflow_tasks]
+            st.session_state["custom_edit_workflow_result"] = "\n".join(checklist)
+        if st.session_state.get("custom_edit_workflow_result"):
+            st.markdown(st.session_state["custom_edit_workflow_result"])
+            st.download_button("⬇ Download workflow checklist", st.session_state["custom_edit_workflow_result"], file_name="nextgen_edit_workflow.md", mime="text/markdown")
 
 
 # ============================================================

@@ -57,11 +57,16 @@ CF_ACCOUNT = get_secret("CLOUDFLARE_ACCOUNT_ID")
 CF_TOKEN = get_secret("CLOUDFLARE_API_TOKEN")
 CF_LIVE_URL = get_secret("CLOUDFLARE_VOICE_URL")
 TAVILY_KEY = get_secret("TAVILY_API_KEY")
+EXA_KEY = get_secret("EXA_API_KEY")
+BRAVE_SEARCH_KEY = get_secret("BRAVE_SEARCH_API_KEY")
+SERPAPI_KEY = get_secret("SERPAPI_API_KEY")
 
+# Ordered frontier-first defaults. Each provider is skipped automatically when
+# its key is absent or its selected model is unavailable to the API account.
 GROQ_MODEL = get_secret("GROQ_MODEL") or "openai/gpt-oss-120b"
-GEMINI_MODEL = get_secret("GEMINI_MODEL") or "gemini-3.5-flash-lite"
-OPENAI_MODEL = get_secret("OPENAI_MODEL") or "gpt-4.1-mini"
-CLAUDE_MODEL = get_secret("CLAUDE_MODEL") or "claude-sonnet-4-5"
+GEMINI_MODEL = get_secret("GEMINI_MODEL") or "gemini-4-carbon"
+OPENAI_MODEL = get_secret("OPENAI_MODEL") or "gpt-6.2-astra"
+CLAUDE_MODEL = get_secret("CLAUDE_MODEL") or "claude-fable-5"
 CF_TEXT_MODEL = get_secret("CLOUDFLARE_TEXT_MODEL") or "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 IMAGE_MODEL = get_secret("CLOUDFLARE_IMAGE_MODEL") or "@cf/black-forest-labs/flux-1-schnell"
 
@@ -718,82 +723,113 @@ def groq_request(messages):
 
 
 def gemini_request(messages):
+    """Gemini fallback chain; tries an accessible stable model if Carbon is gated."""
     if not GEMINI_KEY:
         raise RuntimeError("Gemini API key is missing.")
 
+    configured = [GEMINI_MODEL]
+    configured.extend([
+        item.strip() for item in (get_secret("GEMINI_FALLBACK_MODELS") or
+                                  "gemini-4-hydrogen,gemini-3.8-flash").split(",")
+        if item.strip()
+    ])
+    model_candidates = list(dict.fromkeys(configured))
     contents = []
     for msg in messages:
+        role = msg.get("role", "user")
+        content = msg.get("content", "")
+        if role not in ("user", "assistant") or not isinstance(content, str) or not content.strip():
+            continue
         contents.append({
-            "role": "model" if msg["role"] == "assistant" else "user",
-            "parts": [{"text": msg["content"]}]
+            "role": "model" if role == "assistant" else "user",
+            "parts": [{"text": content}]
         })
 
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        + GEMINI_MODEL
-        + ":generateContent?key="
-        + GEMINI_KEY
-    )
+    errors = []
+    for model_name in model_candidates:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            + model_name + ":generateContent"
+        )
+        try:
+            response = requests.post(
+                url,
+                headers={"x-goog-api-key": GEMINI_KEY, "Content-Type": "application/json"},
+                json={
+                    "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                    "contents": contents,
+                    "generationConfig": {"maxOutputTokens": 4096}
+                },
+                timeout=75
+            )
+            response.raise_for_status()
+            data = response.json()
+            candidates = data.get("candidates") or []
+            if not candidates:
+                feedback = data.get("promptFeedback", {})
+                reason = feedback.get("blockReason") or "No candidate returned"
+                raise RuntimeError(str(reason))
+            parts = candidates[0].get("content", {}).get("parts", [])
+            answer = "\n".join(
+                part.get("text", "") for part in parts if isinstance(part, dict)
+            ).strip()
+            if answer:
+                st.session_state["last_gemini_model"] = model_name
+                return answer
+            raise RuntimeError("Empty text response")
+        except Exception as exc:
+            errors.append(model_name + ": " + str(exc).replace("\n", " ")[:150])
 
-    response = requests.post(
-        url,
-        json={
-            "system_instruction": {
-                "parts": [{"text": SYSTEM_PROMPT}]
-            },
-            "contents": contents,
-            "generationConfig": {
-                "temperature": 0.6,
-                "maxOutputTokens": 4096
-            }
-        },
-        timeout=60
-    )
-    response.raise_for_status()
-
-    data = response.json()
-    candidates = data.get("candidates") or []
-
-    if not candidates:
-        feedback = data.get("promptFeedback", {})
-        reason = feedback.get("blockReason") or "No candidate returned"
-        raise RuntimeError(f"Gemini returned no answer: {reason}")
-
-    parts = candidates[0].get("content", {}).get("parts", [])
-    answer = "\n".join(
-        part.get("text", "")
-        for part in parts
-        if isinstance(part, dict)
-    ).strip()
-
-    if not answer:
-        raise RuntimeError("Gemini returned an empty text response.")
-
-    return answer
+    raise RuntimeError("All configured Gemini models failed: " + " | ".join(errors))
 
 
 def openai_request(messages):
+    """OpenAI Responses API adapter for current GPT frontier models."""
     if not OPENAI_KEY:
         raise RuntimeError("OpenAI API key is missing.")
 
+    instructions = SYSTEM_PROMPT
+    input_items = []
+    for item in messages:
+        role = item.get("role", "user")
+        content = item.get("content", "")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        if role == "system":
+            instructions += "\n\n" + content
+        elif role in ("user", "assistant"):
+            input_items.append({"role": role, "content": content})
+
+    if not input_items:
+        raise RuntimeError("OpenAI received no usable conversation messages.")
+
     response = requests.post(
-        "https://api.openai.com/v1/chat/completions",
+        "https://api.openai.com/v1/responses",
         headers={
             "Authorization": f"Bearer {OPENAI_KEY}",
             "Content-Type": "application/json"
         },
         json={
             "model": OPENAI_MODEL,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                *messages
-            ],
-            "temperature": 0.6
+            "instructions": instructions,
+            "input": input_items,
+            "max_output_tokens": 4096
         },
-        timeout=60
+        timeout=90
     )
     response.raise_for_status()
-    return response.json()["choices"][0]["message"]["content"]
+    payload = response.json()
+    answer = payload.get("output_text", "")
+    if not answer:
+        chunks = []
+        for output_item in payload.get("output", []):
+            for part in output_item.get("content", []):
+                if part.get("type") in ("output_text", "text"):
+                    chunks.append(part.get("text", ""))
+        answer = "\n".join(chunks).strip()
+    if not answer:
+        raise RuntimeError("OpenAI returned an empty response.")
+    return answer
 
 
 def claude_request(messages):
@@ -886,28 +922,62 @@ def cloudflare_text_request(messages):
     return answer.strip()
 
 
-def ask_ai(messages):
-    """Use Claude first, Gemini second, Cloudflare third, then optional extras."""
-    providers = [
-        ("Claude", claude_request),
-        ("Gemini", gemini_request),
-        ("Cloudflare AI", cloudflare_text_request),
-        ("Groq", groq_request),
-        ("OpenAI", openai_request),
-    ]
+def detect_ai_task(messages):
+    """Lightweight task classification; routing never changes the user's prompt."""
+    last = ""
+    for item in reversed(messages or []):
+        if item.get("role") == "user":
+            last = str(item.get("content", "")).lower()
+            break
+    coding_terms = ("python", "javascript", "typescript", "html", "css", "debug", "traceback", "code", "coding", "program", "app.py", "streamlit", "api", "sql")
+    reasoning_terms = ("prove", "reasoning", "step by step", "derive", "calculate", "maths", "math", "logic", "analyze", "analyse", "compare", "evaluate")
+    study_terms = ("explain like", "class 6", "class 7", "class 8", "homework", "school", "chapter", "lesson", "quiz", "olympiad", "study")
+    if any(term in last for term in coding_terms):
+        return "coding"
+    if any(term in last for term in reasoning_terms):
+        return "reasoning"
+    if any(term in last for term in study_terms):
+        return "study"
+    return "general"
 
+
+AI_PROVIDER_PRIORITY = {
+    # The same high-capability providers are kept in ranked order. The task
+    # label is retained for future tuning and transparent diagnostics.
+    "general": ["Claude", "OpenAI", "Gemini", "Groq", "Cloudflare AI"],
+    "coding": ["Claude", "OpenAI", "Gemini", "Groq", "Cloudflare AI"],
+    "reasoning": ["Claude", "OpenAI", "Gemini", "Groq", "Cloudflare AI"],
+    "study": ["Claude", "Gemini", "OpenAI", "Groq", "Cloudflare AI"],
+    "web_research": ["Claude", "OpenAI", "Gemini", "Groq", "Cloudflare AI"]
+}
+
+
+def ask_ai(messages, task=None):
+    """Try configured AI providers in task-specific, ranked priority order."""
+    task = task or detect_ai_task(messages)
+    functions = {
+        "Claude": claude_request,
+        "OpenAI": openai_request,
+        "Gemini": gemini_request,
+        "Groq": groq_request,
+        "Cloudflare AI": cloudflare_text_request
+    }
+    order = AI_PROVIDER_PRIORITY.get(task, AI_PROVIDER_PRIORITY["general"])
     errors = []
-    for name, function in providers:
+    for name in order:
+        function = functions[name]
         try:
             answer = function(messages)
             if isinstance(answer, str) and answer.strip():
                 return answer.strip(), name
             errors.append(name + ": empty response")
         except Exception as exc:
-            errors.append(name + ": " + str(exc).replace("\n", " ")[:220])
+            # Keep diagnostics useful without leaking request headers or keys.
+            detail = str(exc).replace("\n", " ")[:220]
+            errors.append(name + ": " + detail)
 
     raise RuntimeError(
-        "All configured AI providers failed. Check API keys, model access and usage limits:\n\n"
+        "All configured AI providers failed. Check API keys, model access and quotas:\n\n"
         + "\n".join(errors)
     )
 
@@ -955,6 +1025,97 @@ def tavily_search(query, max_results=5):
     return results
 
 
+
+def exa_search(query, max_results=5):
+    if not EXA_KEY:
+        raise RuntimeError("EXA_API_KEY is not configured.")
+    response = requests.post(
+        "https://api.exa.ai/search",
+        headers={"x-api-key": EXA_KEY, "Content-Type": "application/json"},
+        json={
+            "query": query,
+            "type": "auto",
+            "numResults": max_results,
+            "contents": {"text": {"maxCharacters": 1800}}
+        },
+        timeout=30
+    )
+    response.raise_for_status()
+    data = response.json()
+    return [
+        {"title": item.get("title", ""), "url": item.get("url", ""),
+         "content": item.get("text", "") or "\n".join(item.get("highlights", []))}
+        for item in data.get("results", [])
+        if item.get("url")
+    ]
+
+
+def brave_search(query, max_results=5):
+    if not BRAVE_SEARCH_KEY:
+        raise RuntimeError("BRAVE_SEARCH_API_KEY is not configured.")
+    response = requests.get(
+        "https://api.search.brave.com/res/v1/web/search",
+        headers={"X-Subscription-Token": BRAVE_SEARCH_KEY, "Accept": "application/json"},
+        params={"q": query, "count": max(1, min(int(max_results), 20))},
+        timeout=30
+    )
+    response.raise_for_status()
+    data = response.json()
+    web_data = data.get("web") or {}
+    return [
+        {"title": item.get("title", ""), "url": item.get("url", ""),
+         "content": item.get("description", "")}
+        for item in web_data.get("results", [])
+        if item.get("url")
+    ]
+
+
+def serpapi_search(query, max_results=5):
+    if not SERPAPI_KEY:
+        raise RuntimeError("SERPAPI_API_KEY is not configured.")
+    response = requests.get(
+        "https://serpapi.com/search.json",
+        params={"engine": "google", "q": query, "api_key": SERPAPI_KEY,
+                "num": max(1, min(int(max_results), 20))},
+        timeout=30
+    )
+    response.raise_for_status()
+    data = response.json()
+    return [
+        {"title": item.get("title", ""), "url": item.get("link", ""),
+         "content": item.get("snippet", "")}
+        for item in data.get("organic_results", [])
+        if item.get("link")
+    ]
+
+
+def ranked_web_search(query, max_results=5):
+    """Search fallback order: Tavily, Exa, Brave, then SerpAPI."""
+    providers = [
+        ("Tavily", tavily_search),
+        ("Exa", exa_search),
+        ("Brave Search", brave_search),
+        ("SerpAPI", serpapi_search)
+    ]
+    failures = []
+    for name, search_function in providers:
+        try:
+            results = search_function(query, max_results=max_results)
+            if results:
+                # Keep provider attribution in session diagnostics without changing
+                # the normalized result format used by the existing UI.
+                st.session_state["last_search_provider"] = name
+                return results
+            failures.append(name + ": no results")
+        except Exception as exc:
+            failures.append(name + ": " + str(exc).replace("\n", " ")[:150])
+    st.session_state["last_search_provider"] = "Unavailable"
+    st.session_state["last_search_errors"] = failures
+    raise RuntimeError(
+        "All configured web-search providers failed. Add at least one search API key.\n"
+        + "\n".join(failures)
+    )
+
 def format_search_results(results):
     if not results:
         return "No relevant web search results were found."
@@ -977,7 +1138,7 @@ def cloudflare_search(query, max_results=5):
 
 
 def smart_search_answer(query, history=None):
-    results = tavily_search(query, max_results=5)
+    results = ranked_web_search(query, max_results=5)
     context = format_search_results(results)
 
     messages = list(history or [])
@@ -1024,8 +1185,8 @@ def ai_should_search_web(user_text):
 
 
 def smart_web_search(query, max_results=5):
-    """Tavily-backed web search. Returns normalized title/url/content records."""
-    return tavily_search(query, max_results=max_results)
+    """Ranked web search with automatic provider fallback."""
+    return ranked_web_search(query, max_results=max_results)
 
 
 def format_search_context(results):

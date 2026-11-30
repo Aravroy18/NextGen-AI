@@ -798,24 +798,104 @@ Use simple explanations when the user asks for them.
 """
 
 
+
+import time
+
+# Keep requests small to prevent oversized API payloads.
+MAX_USER_PROMPT_CHARS = 10000
+MAX_HISTORY_CHARS = 4500
+MAX_MESSAGE_CHARS = 2500
+
+
+def compact_messages(user_prompt, history):
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+
+    # Limit the current prompt.
+    user_prompt = str(user_prompt)[:MAX_USER_PROMPT_CHARS]
+
+    # Keep only recent conversation messages.
+    recent = history[-6:]
+    selected = []
+    remaining = MAX_HISTORY_CHARS
+
+    for item in reversed(recent):
+        role = item.get("role")
+        content = str(item.get("content", ""))
+
+        if role not in ("user", "assistant") or remaining <= 0:
+            continue
+
+        content = content[-min(MAX_MESSAGE_CHARS, remaining):]
+        if content.strip():
+            selected.append({
+                "role": role,
+                "content": content
+            })
+            remaining -= len(content)
+
+    messages.extend(reversed(selected))
+    messages.append({"role": "user", "content": user_prompt})
+
+    return messages
+
+
+def post_with_retry(url, headers, payload, timeout=90):
+    last_error = None
+
+    for attempt in range(3):
+        try:
+            response = requests.post(
+                url,
+                headers=headers,
+                json=payload,
+                timeout=timeout
+            )
+
+            # Retry temporary server errors only.
+            if response.status_code in (502, 503, 504):
+                last_error = RuntimeError(
+                    f"Temporary server error {response.status_code}"
+                )
+                if attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+
+            response.raise_for_status()
+            return response
+
+        except requests.exceptions.HTTPError:
+            raise
+        except requests.exceptions.RequestException as exc:
+            last_error = exc
+            if attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
+
+    raise RuntimeError(f"Provider request failed: {last_error}")
+
+
 def call_openai_compatible(api_key, base_url, model, messages):
-    response = requests.post(
+    if not api_key:
+        raise RuntimeError("API key is missing.")
+
+    response = post_with_retry(
         base_url.rstrip("/") + "/chat/completions",
-        headers={
+        {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json"
         },
-        json={
+        {
             "model": model,
             "messages": messages,
             "temperature": 0.7
-        },
-        timeout=90
+        }
     )
 
-    response.raise_for_status()
     data = response.json()
-    return data["choices"][0]["message"]["content"]
+
+    try:
+        return data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        raise RuntimeError("Unexpected response from AI provider.")
 
 
 def call_gemini(messages):
@@ -825,7 +905,11 @@ def call_gemini(messages):
     contents = []
 
     for message in messages:
+        if message["role"] == "system":
+            continue
+
         role = "model" if message["role"] == "assistant" else "user"
+
         contents.append({
             "role": role,
             "parts": [{"text": message["content"]}]
@@ -834,13 +918,16 @@ def call_gemini(messages):
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
         + GEMINI_MODEL
-        + ":generateContent?key="
-        + GEMINI_API_KEY
+        + ":generateContent"
     )
 
-    response = requests.post(
+    response = post_with_retry(
         url,
-        json={
+        {
+            "Content-Type": "application/json",
+            "x-goog-api-key": GEMINI_API_KEY
+        },
+        {
             "systemInstruction": {
                 "parts": [{"text": SYSTEM_PROMPT}]
             },
@@ -848,14 +935,103 @@ def call_gemini(messages):
             "generationConfig": {
                 "temperature": 0.7
             }
-        },
-        timeout=90
+        }
     )
 
-    response.raise_for_status()
     data = response.json()
 
-    return data["candidates"][0]["content"]["parts"][0]["text"]
+    try:
+        return data["candidates"][0]["content"]["parts"][0]["text"]
+    except (KeyError, IndexError, TypeError):
+        raise RuntimeError(
+            "Gemini returned no usable answer. Check model availability or quota."
+        )
+
+
+def ask_ai(user_prompt, history, provider="Auto"):
+    messages = compact_messages(user_prompt, history)
+
+    if provider == "Groq":
+        providers = ["Groq"]
+    elif provider == "Gemini":
+        providers = ["Gemini"]
+    elif provider == "OpenAI":
+        providers = ["OpenAI"]
+    else:
+        providers = ["Groq", "Gemini", "OpenAI", "Custom"]
+
+    errors = []
+
+    for name in providers:
+        try:
+            if name == "Groq" and GROQ_API_KEY:
+                answer = call_openai_compatible(
+                    GROQ_API_KEY,
+                    "https://api.groq.com/openai/v1",
+                    GROQ_MODEL,
+                    messages
+                )
+                return answer, "Groq"
+
+            elif name == "Gemini" and GEMINI_API_KEY:
+                answer = call_gemini(messages)
+                return answer, "Gemini"
+
+            elif name == "OpenAI" and OPENAI_API_KEY:
+                answer = call_openai_compatible(
+                    OPENAI_API_KEY,
+                    "https://api.openai.com/v1",
+                    OPENAI_MODEL,
+                    messages
+                )
+                return answer, "OpenAI"
+
+            elif (
+                name == "Custom"
+                and CUSTOM_API_KEY
+                and CUSTOM_API_BASE
+                and CUSTOM_MODEL
+            ):
+                answer = call_openai_compatible(
+                    CUSTOM_API_KEY,
+                    CUSTOM_API_BASE,
+                    CUSTOM_MODEL,
+                    messages
+                )
+                return answer, "Custom API"
+
+        except requests.exceptions.HTTPError as exc:
+            response = exc.response
+            status = response.status_code if response is not None else "HTTP"
+            detail = response.text[:500] if response is not None else str(exc)
+
+            if status == 413:
+                errors.append(
+                    f"{name}: Payload too large. Request was limited, "
+                    "but this provider still rejected it."
+                )
+            elif status == 429:
+                errors.append(
+                    f"{name}: Rate limit or quota exceeded (429). "
+                    "Check provider usage and billing."
+                )
+            else:
+                errors.append(f"{name}: HTTP {status}: {detail}")
+
+        except Exception as exc:
+            errors.append(f"{name}: {str(exc)[:500]}")
+
+    if not errors:
+        return (
+            "No configured AI provider is available. Check your API keys.",
+            "Unavailable"
+        )
+
+    return (
+        "NEXTGEN AI could not get a response.\n\n"
+        + "\n".join(errors),
+        "Provider error"
+    )
 
 
 def ask_ai(user_prompt, history, provider="Auto"):

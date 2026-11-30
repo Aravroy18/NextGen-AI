@@ -74,10 +74,10 @@ GROQ_MODEL = get_secret(
     "GROQ_MODEL", "openai/gpt-oss-120b"
 )
 GEMINI_MODEL = get_secret(
-    "GEMINI_MODEL", "gemini-2.5-flash"
+    "GEMINI_MODEL", "gemini-3.5-flash"
 )
 OPENAI_MODEL = get_secret(
-    "OPENAI_MODEL", "gpt-4.1-mini"
+    "OPENAI_MODEL", "gpt-6.2-sol"
 )
 
 CUSTOM_API_KEY = get_secret("CUSTOM_API_KEY")
@@ -1053,7 +1053,9 @@ with st.sidebar:
         ("History", "◷  Chat History"),
         ("Creations", "▧  My Creations"),
         ("Favorites", "♡  Favorites"),
-        ("Settings", "⚙  Settings"),
+        
+("Learning Hub", "📚  Learning Hub"),
+
         ("About", "ⓘ  About")
     ]
 
@@ -1418,6 +1420,374 @@ def render_explore():
         st.session_state.page = "Chat"
         st.rerun()
 
+def render_learning_hub():
+    import streamlit as st
+    import streamlit.components.v1 as components
+    import json
+
+    st.markdown("""
+    <style>
+    .lh-hero {
+        padding: 26px;
+        border-radius: 18px;
+        background: linear-gradient(120deg,#24134b,#172b62);
+        border: 1px solid #51418b;
+        margin-bottom: 20px;
+    }
+    .lh-hero h1 {color:white; margin-bottom:5px;}
+    .lh-hero p {color:#ded9ff; margin:0;}
+    </style>
+    <div class="lh-hero">
+      <h1>📚 Learning Hub</h1>
+      <p>Learn anything. Prepare for exams. Improve every day.</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.subheader("🎯 Choose Your Learning Path")
+
+    path = st.selectbox(
+        "What do you want to learn?",
+        [
+            "School Study",
+            "College / University",
+            "Competitive Exam Preparation",
+            "Open Learning / New Skills",
+            "Language Learning"
+        ]
+    )
+
+    boards = [
+        "CBSE", "ICSE", "ISC", "NIOS",
+        "Bihar Board", "UP Board", "Jharkhand Board",
+        "West Bengal Board", "Maharashtra Board",
+        "Rajasthan Board", "MP Board", "Punjab Board",
+        "Haryana Board", "Gujarat Board", "Odisha Board",
+        "Chhattisgarh Board", "Uttarakhand Board",
+        "Himachal Pradesh Board", "Assam Board",
+        "Tamil Nadu Board", "Karnataka Board",
+        "Kerala Board", "Andhra Pradesh Board",
+        "Telangana Board", "Goa Board", "Other Indian Board"
+    ]
+
+    exams = {
+        "Engineering": [
+            "JEE Main", "JEE Advanced", "BITSAT", "State Engineering Entrance"
+        ],
+        "Medical": [
+            "NEET UG", "NEET PG", "AIIMS INI-CET"
+        ],
+        "University Entrance": [
+            "CUET UG", "CUET PG", "IIT JAM"
+        ],
+        "Government Jobs": [
+            "UPSC Civil Services", "BPSC", "State PSC",
+            "SSC CGL", "SSC CHSL", "SSC MTS", "SSC GD", "SSC CPO"
+        ],
+        "Banking": [
+            "IBPS PO", "IBPS Clerk", "SBI PO", "SBI Clerk", "RBI Exams"
+        ],
+        "Railways": [
+            "RRB NTPC", "RRB Group D", "RRB ALP", "RRB Technician"
+        ],
+        "Defence": [
+            "NDA", "CDS", "AFCAT", "Agniveer"
+        ],
+        "Teaching": [
+            "CTET", "State TET", "UGC NET", "CSIR NET", "KVS", "DSSSB"
+        ],
+        "Law": [
+            "CLAT", "AILET", "Judiciary Exams"
+        ],
+        "Management": [
+            "CAT", "XAT", "MAT", "CMAT"
+        ],
+        "Professional Courses": [
+            "CA", "CMA", "CS", "GATE"
+        ],
+        "Design and Architecture": [
+            "NIFT", "NID", "UCEED", "CEED", "NATA"
+        ],
+        "Olympiads and Scholarships": [
+            "SOF Olympiad", "NSO", "IMO", "NTSE-style Scholarship Practice",
+            "School Scholarship Exams"
+        ]
+    }
+
+    # SCHOOL STUDY
+    if path == "School Study":
+        st.markdown("### 🏫 Indian School Education")
+
+        board = st.selectbox("Select Board", boards)
+        standard = st.selectbox(
+            "Select Class",
+            [f"Class {i}" for i in range(1, 13)]
+        )
+
+        subjects = [
+            "Mathematics", "Science", "English", "Hindi",
+            "Social Science", "History", "Geography", "Civics",
+            "Economics", "Sanskrit", "Computer Science",
+            "Artificial Intelligence", "Environmental Studies",
+            "Physics", "Chemistry", "Biology", "Accountancy",
+            "Business Studies", "Political Science", "Other Subject"
+        ]
+
+        subject = st.selectbox("Select Subject", subjects)
+
+        stream = "Not applicable"
+        if standard in ["Class 11", "Class 12"]:
+            stream = st.selectbox(
+                "Select Stream",
+                [
+                    "Science - PCM",
+                    "Science - PCB",
+                    "Science - PCMB",
+                    "Commerce",
+                    "Humanities / Arts",
+                    "Vocational",
+                    "Not decided"
+                ]
+            )
+
+        chapter = st.text_input(
+            "Chapter / Topic",
+            placeholder="Example: Integers, Electricity, Photosynthesis..."
+        )
+
+        st.caption("You can also enter a question or paste a paragraph.")
+
+    # COLLEGE
+    elif path == "College / University":
+        st.markdown("### 🎓 College and University Learning")
+
+        course = st.text_input(
+            "Course / Degree",
+            placeholder="Example: B.Tech, B.Sc, B.Com, BA, BCA..."
+        )
+        year = st.selectbox(
+            "Year / Semester",
+            ["Not specified", "1st Year", "2nd Year", "3rd Year",
+             "4th Year", "Semester 1", "Semester 2", "Other"]
+        )
+        subject = st.text_input("Subject")
+        chapter = st.text_input("Topic / Unit")
+
+    # COMPETITIVE EXAMS
+    elif path == "Competitive Exam Preparation":
+        st.markdown("### 🏆 Indian Competitive Exams")
+
+        category = st.selectbox("Exam Category", list(exams.keys()))
+        exam = st.selectbox("Choose Exam", exams[category] + ["Other / Custom Exam"])
+
+        if exam == "Other / Custom Exam":
+            exam = st.text_input("Enter your exam name")
+
+        subject = st.text_input("Subject / Section")
+        chapter = st.text_input(
+            "Topic",
+            placeholder="Example: Algebra, Polity, Biology..."
+        )
+
+    # OPEN LEARNING
+    elif path == "Open Learning / New Skills":
+        st.markdown("### 🚀 Explore New Skills")
+
+        subject = st.selectbox(
+            "Choose a Learning Area",
+            [
+                "Python Programming",
+                "Web Development",
+                "Artificial Intelligence",
+                "Machine Learning",
+                "Robotics",
+                "Cyber Safety",
+                "Science",
+                "Astronomy",
+                "Mathematics",
+                "Physics",
+                "Chemistry",
+                "Biology",
+                "History",
+                "Geography",
+                "Finance Basics",
+                "Communication Skills",
+                "Creative Writing",
+                "Other"
+            ]
+        )
+        chapter = st.text_input("What do you want to learn?")
+
+    # LANGUAGE LEARNING
+    else:
+        st.markdown("### 🌐 Language Learning")
+
+        subject = st.selectbox(
+            "Choose Language",
+            [
+                "English", "Hindi", "Sanskrit", "Bengali",
+                "Bhojpuri", "Maithili", "Tamil", "Telugu",
+                "Marathi", "Gujarati", "Punjabi", "Urdu",
+                "French", "German", "Spanish", "Japanese",
+                "Other"
+            ]
+        )
+        chapter = st.text_input(
+            "Learning Goal",
+            placeholder="Example: Basic conversation, grammar, vocabulary..."
+        )
+
+    st.divider()
+    st.markdown("### ⚙️ Customize Your Lesson")
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        language = st.selectbox(
+            "Explanation Language",
+            [
+                "Hindi",
+                "English",
+                "Hinglish",
+                "Hindi + English (Bilingual)",
+                "English + Hindi (Bilingual)"
+            ]
+        )
+
+        level = st.selectbox(
+            "Difficulty Level",
+            ["Beginner", "Easy", "Medium", "Advanced", "Expert"]
+        )
+
+    with col2:
+        mode = st.selectbox(
+            "Learning Mode",
+            [
+                "Explain Full Chapter",
+                "Step-by-Step Explanation",
+                "Short Notes",
+                "Detailed Notes",
+                "Important Questions & Answers",
+                "MCQ Quiz",
+                "Practice Test",
+                "Revision",
+                "Flashcards",
+                "Study Timetable",
+                "Solve My Doubt",
+                "Exam Strategy"
+            ]
+        )
+
+        question_count = st.selectbox(
+            "Questions (for Quiz / Test)",
+            [5, 10, 15, 20, 25, 50]
+        )
+
+    extra = st.text_area(
+        "Your Question / Additional Instructions",
+        placeholder="Write your doubt, paste a question, or tell AI what you need..."
+    )
+
+    if st.button("🚀 Start Learning", type="primary", use_container_width=True):
+        if not chapter.strip() and not extra.strip():
+            st.warning("Please enter a topic, chapter, or question first.")
+        else:
+            details = f"""
+You are NEXTGEN AI Learning Hub, an expert and patient teacher.
+
+TEACHING CONTEXT:
+Learning path: {path}
+Board / Course / Exam: {locals().get('board', locals().get('course', locals().get('exam', 'Not specified')))}
+Class: {locals().get('standard', 'Not specified')}
+Stream: {locals().get('stream', 'Not specified')}
+Subject: {subject}
+Chapter / Topic: {chapter}
+Explanation language: {language}
+Difficulty: {level}
+Learning mode: {mode}
+Question count: {question_count}
+
+STUDENT REQUEST:
+{extra}
+
+IMPORTANT RULES:
+1. Teach accurately and clearly, step by step.
+2. For school study, follow the selected Indian board and class level.
+3. Do not invent official syllabus details. If unsure, say so.
+4. Explain difficult words in simple language.
+5. Give examples and important points wherever useful.
+6. For MCQs, provide options and put the answer key at the end.
+7. For notes, use clear headings and bullet points.
+8. For exam preparation, focus on concepts, practice and reasoning.
+9. Keep the explanation age-appropriate.
+10. If the user asks a doubt, answer that exact doubt first.
+
+Now create the requested learning material.
+"""
+
+            try:
+                process_user_message(details)
+
+                messages = st.session_state.get("messages", [])
+                latest = ""
+                for msg in reversed(messages):
+                    if msg.get("role") == "assistant":
+                        latest = msg.get("content", "")
+                        break
+
+                st.session_state["learning_hub_last_lesson"] = latest
+                st.rerun()
+
+            except Exception as e:
+                st.error(f"Could not generate lesson: {e}")
+
+    # SHOW LAST LESSON
+    lesson = st.session_state.get("learning_hub_last_lesson", "")
+
+    if lesson:
+        st.divider()
+        st.markdown("## 📖 Your Learning Material")
+        st.markdown(lesson)
+
+        st.download_button(
+            "⬇️ Download Lesson",
+            data=lesson,
+            file_name="NEXTGEN_AI_Lesson.txt",
+            mime="text/plain",
+            use_container_width=True
+        )
+
+        # Read aloud and Stop controls run in the same browser frame.
+        safe_lesson = json.dumps(lesson, ensure_ascii=False)
+
+        components.html(
+            f"""
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+              <button onclick="speakLesson()"
+                style="background:#6846d9;color:white;border:0;padding:11px 18px;border-radius:9px;cursor:pointer;">
+                🔊 Read Aloud
+              </button>
+              <button onclick="stopLesson()"
+                style="background:#34344b;color:white;border:0;padding:11px 18px;border-radius:9px;cursor:pointer;">
+                ⏹ Stop Voice
+              </button>
+            </div>
+            <script>
+              const lessonText = {safe_lesson};
+              function speakLesson() {{
+                window.speechSynthesis.cancel();
+                const msg = new SpeechSynthesisUtterance(lessonText);
+                msg.lang = "hi-IN";
+                msg.rate = 0.95;
+                window.speechSynthesis.speak(msg);
+              }}
+              function stopLesson() {{
+                window.speechSynthesis.cancel();
+              }}
+            </script>
+            """,
+            height=65
+        )
+
 
 # ============================================================
 # PAGE: CHAT HISTORY
@@ -1505,60 +1875,7 @@ def render_favorites():
             st.markdown(item["content"])
 
 
-# ============================================================
-# PAGE: SETTINGS
-# ============================================================
 
-def render_settings():
-    st.markdown("## ⚙ Settings")
-
-    st.markdown("### AI Provider")
-
-    provider_options = [
-        "Auto", "Groq", "Gemini", "OpenAI"
-    ]
-
-    current = st.session_state.provider
-
-    st.session_state.provider = st.selectbox(
-        "Preferred provider",
-        provider_options,
-        index=provider_options.index(current)
-        if current in provider_options else 0
-    )
-
-    st.caption(
-        "Auto tries the configured providers in sequence."
-    )
-
-    st.divider()
-    st.markdown("### Connected services")
-
-    services = [
-        ("Groq", GROQ_API_KEY),
-        ("Gemini", GEMINI_API_KEY),
-        ("OpenAI", OPENAI_API_KEY),
-        ("Tavily Search", TAVILY_API_KEY),
-        ("Cloudflare Images", CF_ACCOUNT_ID and CF_API_TOKEN),
-        ("Finnhub Stocks", FINNHUB_API_KEY)
-    ]
-
-    for name, value in services:
-        status = "Connected" if value else "Not configured"
-        st.write(f"**{name}:** {status}")
-
-    st.divider()
-    st.markdown("### Account")
-
-    st.write("Username:", st.session_state.username)
-    st.write(
-        "Account type:",
-        "Guest" if st.session_state.guest else "Registered account"
-    )
-
-    st.caption(
-        "API keys should be stored in Streamlit Secrets, not in this Python file."
-    )
 
 
 # ============================================================
@@ -1618,8 +1935,10 @@ elif page == "Creations":
 elif page == "Favorites":
     render_favorites()
 
-elif page == "Settings":
-    render_settings()
+
+elif page == "Learning Hub":
+    render_learning_hub()
+
 
 elif page == "About":
     render_about()

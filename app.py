@@ -201,19 +201,20 @@ def create_chat(username):
     con = db()
     cur = con.cursor()
 
-    cur.execute(
-        "INSERT INTO chats (username, title, created_at) VALUES (?, ?, ?)",
-        (
-            username,
-            "New Chat",
-            datetime.now().isoformat()
-        )
+   cur.execute(
+    """
+    INSERT INTO creations
+    (user_id, kind, title, file_path, created_at)
+    VALUES (?, ?, ?, ?, ?)
+    """,
+    (
+        user_id,
+        kind,
+        title[:60],
+        str(fpath),
+        datetime.now().isoformat()
     )
-
-    chat_id = cur.lastrowid
-    con.commit()
-    con.close()
-
+)
     return chat_id
 
 
